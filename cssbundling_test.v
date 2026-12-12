@@ -261,7 +261,6 @@ fn test_bundle_error_code_is_never_zero() {
 	}
 }
 
-
 fn test_read_paren_group_keeps_an_escaped_paren() ! {
 	mut cur := Cursor{
 		text: r'(selector(a\)b))'
