@@ -77,6 +77,9 @@ css := watcher.css('app')!
 
 - `name` is the cache key (defaults to `entry`); `root` defaults to the entry
   directory; `output` is optional. `interval` defaults to 250 ms.
+- A source is re-read when its `mtime` (whole seconds) or its size changes, so an
+  edit that keeps both inside the same second is not seen until the next write
+  moves one of them.
 - A failed rebuild keeps the previous bundle and records `last_error(name)`
   (`file:line` when known). A broken first build does not abort construction: an
   existing output file becomes the last good CSS, and `css()` returns `''` until
