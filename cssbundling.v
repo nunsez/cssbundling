@@ -337,7 +337,9 @@ fn path_has_prefix(path string, prefix string) bool {
 	}
 }
 
-// write_atomic writes content through a temp file in the same directory.
+// write_atomic writes content through a temp file in the same directory. The
+// rename is atomic, but no fsync is issued, so a crash of the OS may lose the
+// new bytes; durability is the caller's concern.
 pub fn write_atomic(path string, content string) ! {
 	if path == '' {
 		return error('empty output path')
