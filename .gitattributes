@@ -1,0 +1,11 @@
+* text=auto eol=lf
+*.bat eol=crlf
+
+*.v linguist-language=V
+*.vv linguist-language=V
+*.vsh linguist-language=V
+v.mod linguist-language=V
+.vdocignore linguist-language=ignore
+
+# Keep the CRLF fixture byte-exact: Git must not normalize it to LF.
+tests/happy-crlf/*.css -text

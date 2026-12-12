@@ -1,0 +1,695 @@
+module cssbundling
+
+import crypto.sha256
+import os
+import sync
+import time
+
+// WatcherErrorFn receives rebuild errors. It is called only when the error text
+// changes, not on every retry, and outside the watcher locks. Rebuild errors run
+// on the watcher thread; an initial build error runs on the caller of
+// new_watcher()/add(). A callback on the watcher thread must not call stop().
+pub type WatcherErrorFn = fn (name string, message string)
+
+// WatcherRecoverFn is called when an entrypoint goes from an error back to a
+// successful rebuild. It runs on the thread that rebuilt the entry (the watcher
+// thread or a caller of revalidate()), so it must not call stop() there.
+pub type WatcherRecoverFn = fn (name string)
+
+fn default_watcher_error(name string, message string) {
+	eprintln('[cssbundling] ${name}: ${message}')
+}
+
+fn default_watcher_recovery(name string) {
+	eprintln('[cssbundling] ${name}: recovered')
+}
+
+// WatcherEntry describes one entrypoint watched by Watcher.
+@[params]
+pub struct WatcherEntry {
+pub:
+	// name is the cache key. It defaults to entry.
+	name   string
+	entry  string
+	root   string
+	output string
+}
+
+// WatcherOptions configures the dev watcher and the entrypoints it watches.
+@[params]
+pub struct WatcherOptions {
+pub:
+	interval time.Duration
+	entries  []WatcherEntry
+	// on_error overrides the default stderr logger.
+	on_error ?WatcherErrorFn
+	// on_recover overrides the default stderr logger.
+	on_recover ?WatcherRecoverFn
+}
+
+// FileStamp is the revalidation key of one source file. mtime is in seconds,
+// like os.stat exposes it; size covers same-second edits of a different length.
+struct FileStamp {
+	path  string
+	mtime i64
+	size  u64
+}
+
+// ErrorChange is a deferred on_error/on_recover notification.
+struct ErrorChange {
+	name     string
+	previous string
+	current  string
+}
+
+// WatcherEntryState is the cache of one entrypoint.
+struct WatcherEntryState {
+	entry    string
+	root     string
+	output   string
+	css      string
+	revision string
+	files    []FileStamp
+mut:
+	last_error  string
+	dirty       bool
+	retry_delay time.Duration
+	retry_at    i64
+}
+
+// Watcher keeps the last good bundle of every entrypoint in memory and
+// rebuilds it from one background watcher when a source file changes.
+pub struct Watcher {
+pub:
+	interval time.Duration
+mut:
+	mutex         sync.RwMutex
+	rebuild_mutex sync.Mutex
+	entries       map[string]WatcherEntryState
+	on_error      ?WatcherErrorFn
+	on_recover    ?WatcherRecoverFn
+	running       bool
+	stopping      bool
+	wg            sync.WaitGroup
+}
+
+// new_watcher builds every entry synchronously, without starting the
+// watcher. Tests and short-lived tools use it; servers use start_watcher.
+pub fn new_watcher(opts WatcherOptions) !&Watcher {
+	validate_watcher_entries(opts.entries)!
+	validate_watcher_sources(opts.entries)!
+	mut w := &Watcher{
+		interval:   if opts.interval > 0 { opts.interval } else { 250 * time.millisecond }
+		entries:    map[string]WatcherEntryState{}
+		on_error:   opts.on_error
+		on_recover: opts.on_recover
+	}
+	for entry in opts.entries {
+		w.add(entry)!
+	}
+	return w
+}
+
+// start_watcher builds every entry and starts the polling watcher thread.
+pub fn start_watcher(opts WatcherOptions) !&Watcher {
+	mut w := new_watcher(opts)!
+	w.start()
+	return w
+}
+
+// add builds one entrypoint and adds it to the cache. It returns the cache key.
+// Bundle and write errors are stored in the entry state (and reported through
+// on_error), so the watcher can recover when the source changes. Invalid
+// configuration (empty path, output equal to entry, duplicate name or output,
+// output that is another entry or another entry's source/import target) is an
+// error.
+pub fn (mut w Watcher) add(opts WatcherEntry) !string {
+	if opts.entry == '' {
+		return error('cssbundling: watcher entry path is empty')
+	}
+	if opts.output != '' && same_path(opts.entry, opts.output) {
+		return error('cssbundling: watcher output must differ from entry "${opts.entry}"')
+	}
+	name := watcher_name(opts)
+
+	w.rebuild_mutex.lock()
+	w.mutex.lock()
+	if w.entries.len == 0 {
+		w.entries = map[string]WatcherEntryState{}
+	}
+	if name in w.entries {
+		w.mutex.unlock()
+		w.rebuild_mutex.unlock()
+		return error('cssbundling: watcher entry "${name}" already exists')
+	}
+	for other_name, other in w.entries {
+		if opts.output != '' && other.output != '' && same_path(other.output, opts.output) {
+			w.mutex.unlock()
+			w.rebuild_mutex.unlock()
+			return error('cssbundling: watcher output "${opts.output}" is already used by "${other_name}"')
+		}
+		if opts.output != '' && same_path(other.entry, opts.output) {
+			w.mutex.unlock()
+			w.rebuild_mutex.unlock()
+			return error('cssbundling: watcher output "${opts.output}" would overwrite entry "${other_name}"')
+		}
+		if other.output != '' && same_path(opts.entry, other.output) {
+			w.mutex.unlock()
+			w.rebuild_mutex.unlock()
+			return error('cssbundling: watcher entry "${name}" would be overwritten by output of "${other_name}"')
+		}
+	}
+	w.mutex.unlock()
+
+	mut state := build_initial_state(opts)
+	if state.last_error == '' && state.output != '' {
+		if w.output_conflicts_with_others(name, state.output) {
+			w.rebuild_mutex.unlock()
+			return error('cssbundling: watcher output "${state.output}" would overwrite a source file of another entry')
+		}
+		if w.sources_conflict_with_outputs(name, state.files.map(it.path)) {
+			w.rebuild_mutex.unlock()
+			return error('cssbundling: watcher entry "${name}" reads another entry output')
+		}
+		write_atomic(state.output, state.css) or {
+			state.last_error = error_text(err)
+			state.dirty = true
+		}
+	}
+	w.mutex.lock()
+	w.entries[name] = state
+	w.mutex.unlock()
+	w.rebuild_mutex.unlock()
+
+	if state.last_error != '' {
+		w.notify_error_change(name, '', state.last_error)
+	}
+	return name
+}
+
+// start launches the watcher thread once. Entries may be added before or after;
+// a call made while stop() is in progress is ignored.
+pub fn (mut w Watcher) start() {
+	w.mutex.lock()
+	if w.running || w.stopping {
+		w.mutex.unlock()
+		return
+	}
+	w.running = true
+	w.wg.add(1)
+	w.mutex.unlock()
+	spawn watch_loop(mut w)
+}
+
+// css returns the last good bundle for name. It never touches the filesystem.
+pub fn (mut w Watcher) css(name string) !string {
+	w.mutex.rlock()
+	defer { w.mutex.runlock() }
+	state := w.entries[name] or { return error('cssbundling: unknown watcher entry "${name}"') }
+	return state.css
+}
+
+// revision returns a stable ETag value for the cached bundle of name.
+pub fn (mut w Watcher) revision(name string) !string {
+	w.mutex.rlock()
+	defer { w.mutex.runlock() }
+	state := w.entries[name] or { return error('cssbundling: unknown watcher entry "${name}"') }
+	return state.revision
+}
+
+// last_error returns the most recent rebuild error of name, or an empty string.
+pub fn (mut w Watcher) last_error(name string) !string {
+	w.mutex.rlock()
+	defer { w.mutex.runlock() }
+	state := w.entries[name] or { return error('cssbundling: unknown watcher entry "${name}"') }
+	return state.last_error
+}
+
+// names returns the sorted cache keys.
+pub fn (mut w Watcher) names() []string {
+	w.mutex.rlock()
+	defer { w.mutex.runlock() }
+	if w.entries.len == 0 {
+		return []string{}
+	}
+	mut names := w.entries.keys()
+	names.sort()
+	return names
+}
+
+// stop asks the watcher to exit and waits for it.
+pub fn (mut w Watcher) stop() {
+	w.mutex.lock()
+	if w.stopping {
+		w.mutex.unlock()
+		w.wg.wait()
+		return
+	}
+	if !w.running {
+		w.mutex.unlock()
+		return
+	}
+	w.running = false
+	w.stopping = true
+	w.mutex.unlock()
+	w.wg.wait()
+	w.mutex.lock()
+	w.stopping = false
+	w.mutex.unlock()
+}
+
+// revalidate rebuilds every entry whose tracked files changed. It is public so
+// tests and tools can drive the cache synchronously.
+pub fn (mut w Watcher) revalidate() {
+	w.rebuild_mutex.lock()
+	notifications := w.revalidate_locked()
+	w.rebuild_mutex.unlock()
+	for notification in notifications {
+		w.notify_error_change(notification.name, notification.previous, notification.current)
+	}
+}
+
+fn (mut w Watcher) revalidate_locked() []ErrorChange {
+	w.mutex.rlock()
+	if w.entries.len == 0 {
+		w.mutex.runlock()
+		return []ErrorChange{}
+	}
+	entries := w.entries.clone()
+	w.mutex.runlock()
+
+	mut notifications := []ErrorChange{}
+	for name, state in entries {
+		changed := stamps_changed(state.files)
+		if changed {
+			notifications << w.rebuild_entry(name, state)
+		} else if state.dirty && (state.retry_at == 0 || time.now().unix_milli() >= state.retry_at) {
+			notifications << w.retry_write(name, state)
+		}
+	}
+	return notifications
+}
+
+fn watcher_name(opts WatcherEntry) string {
+	return if opts.name == '' { opts.entry } else { opts.name }
+}
+
+fn validate_watcher_entries(entries []WatcherEntry) ! {
+	mut names := []string{cap: entries.len}
+	for i, entry in entries {
+		if entry.entry == '' {
+			return error('cssbundling: watcher entry path is empty')
+		}
+		name := watcher_name(entry)
+		if name in names {
+			return error('cssbundling: watcher entry "${name}" already exists')
+		}
+		names << name
+		if entry.output != '' && same_path(entry.entry, entry.output) {
+			return error('cssbundling: watcher output must differ from entry "${entry.entry}"')
+		}
+		if entry.output == '' {
+			continue
+		}
+		for j, other in entries {
+			if i == j {
+				continue
+			}
+			if other.output != '' && same_path(other.output, entry.output) {
+				return error('cssbundling: watcher output "${entry.output}" is already used by "${watcher_name(other)}"')
+			}
+			if same_path(other.entry, entry.output) {
+				return error('cssbundling: watcher output "${entry.output}" would overwrite entry "${watcher_name(other)}"')
+			}
+		}
+	}
+}
+
+fn validate_watcher_sources(entries []WatcherEntry) ! {
+	mut outs := []BundleOutput{cap: entries.len}
+	mut valid := []bool{cap: entries.len}
+	mut error_files := []string{}
+	for entry in entries {
+		out := bundle_with_files(entry.entry, root: entry.root) or {
+			outs << BundleOutput{}
+			valid << false
+			if err is BundleError && err.file != '' {
+				error_files << err.file
+			}
+			continue
+		}
+		outs << out
+		valid << true
+	}
+	for i, entry in entries {
+		if entry.output == '' || !valid[i] {
+			continue
+		}
+		for j, out in outs {
+			if i == j || !valid[j] {
+				continue
+			}
+			if output_conflicts(out.files, entry.output) {
+				return error('cssbundling: watcher output "${entry.output}" would overwrite a source file of another entry')
+			}
+		}
+		if output_conflicts(error_files, entry.output) {
+			return error('cssbundling: watcher output "${entry.output}" would be imported by an entry')
+		}
+	}
+}
+
+fn (mut w Watcher) output_conflicts_with_others(name string, output string) bool {
+	w.mutex.rlock()
+	defer { w.mutex.runlock() }
+	for other_name, other in w.entries {
+		if other_name == name {
+			continue
+		}
+		if same_path(other.entry, output) {
+			return true
+		}
+		for file in other.files {
+			if same_path(file.path, output) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+fn (mut w Watcher) other_entry_files(name string) []string {
+	w.mutex.rlock()
+	defer { w.mutex.runlock() }
+	mut files := []string{}
+	for other_name, other in w.entries {
+		if other_name == name {
+			continue
+		}
+		files << other.entry
+		for file in other.files {
+			files << file.path
+		}
+	}
+	return files
+}
+
+fn (mut w Watcher) sources_conflict_with_outputs(name string, files []string) bool {
+	w.mutex.rlock()
+	defer { w.mutex.runlock() }
+	for other_name, other in w.entries {
+		if other_name == name || other.output == '' {
+			continue
+		}
+		for file in files {
+			if same_path(file, other.output) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+fn build_initial_state(opts WatcherEntry) WatcherEntryState {
+	out := bundle_with_files(opts.entry, root: opts.root) or {
+		last_good := if opts.output != '' { os.read_file(opts.output) or { '' } } else { '' }
+		return WatcherEntryState{
+			entry:       opts.entry
+			root:        opts.root
+			output:      opts.output
+			css:         last_good
+			revision:    if last_good != '' { sha256.hexhash(last_good) } else { '' }
+			files:       refresh_stamps([file_stamp(opts.entry)], err)
+			last_error:  error_text(err)
+			dirty:       false
+			retry_delay: 0
+			retry_at:    0
+		}
+	}
+	if opts.output != '' && output_conflicts(out.files, opts.output) {
+		return WatcherEntryState{
+			entry:       opts.entry
+			root:        opts.root
+			output:      opts.output
+			css:         out.css
+			revision:    sha256.hexhash(out.css)
+			files:       out.files.map(file_stamp(it))
+			last_error:  'output would overwrite a source file: ${opts.output}'
+			dirty:       false
+			retry_delay: 0
+			retry_at:    0
+		}
+	}
+
+	return WatcherEntryState{
+		entry:       opts.entry
+		root:        opts.root
+		output:      opts.output
+		css:         out.css
+		revision:    sha256.hexhash(out.css)
+		files:       out.files.map(file_stamp(it))
+		last_error:  ''
+		dirty:       false
+		retry_delay: 0
+		retry_at:    0
+	}
+}
+
+fn (mut w Watcher) rebuild_entry(name string, snapshot WatcherEntryState) ErrorChange {
+	out := bundle_with_files(snapshot.entry, root: snapshot.root) or {
+		message := error_text(err)
+		previous := w.store_error(name, snapshot, message, refresh_stamps(snapshot.files, err))
+		return ErrorChange{
+			name:     name
+			previous: previous
+			current:  message
+		}
+	}
+	if snapshot.output != '' && output_conflicts(out.files, snapshot.output) {
+		message := 'output would overwrite a source file: ${snapshot.output}'
+		previous := w.store_error(name, snapshot, message, out.files.map(file_stamp(it)))
+		return ErrorChange{
+			name:     name
+			previous: previous
+			current:  message
+		}
+	}
+	if snapshot.output != '' && w.output_conflicts_with_others(name, snapshot.output) {
+		message := 'output would overwrite a source file of another entry: ${snapshot.output}'
+		mut stamps := out.files.map(file_stamp(it))
+		for file in w.other_entry_files(name) {
+			stamps << file_stamp(file)
+		}
+		previous := w.store_error(name, snapshot, message, stamps)
+		return ErrorChange{
+			name:     name
+			previous: previous
+			current:  message
+		}
+	}
+	if w.sources_conflict_with_outputs(name, out.files) {
+		message := 'entry reads another entry output'
+		previous := w.store_error(name, snapshot, message, out.files.map(file_stamp(it)))
+		return ErrorChange{
+			name:     name
+			previous: previous
+			current:  message
+		}
+	}
+
+	mut write_error := ''
+	mut dirty := false
+	if snapshot.output != '' {
+		write_atomic(snapshot.output, out.css) or {
+			write_error = error_text(err)
+			dirty = true
+		}
+	}
+
+	mut previous := ''
+	w.mutex.lock()
+	if current := w.entries[name] {
+		if current.entry == snapshot.entry {
+			previous = current.last_error
+			w.entries[name] = WatcherEntryState{
+				entry:       snapshot.entry
+				root:        snapshot.root
+				output:      snapshot.output
+				css:         out.css
+				revision:    sha256.hexhash(out.css)
+				files:       out.files.map(file_stamp(it))
+				last_error:  write_error
+				dirty:       dirty
+				retry_delay: 0
+				retry_at:    0
+			}
+		}
+	}
+	w.mutex.unlock()
+	return ErrorChange{
+		name:     name
+		previous: previous
+		current:  write_error
+	}
+}
+
+fn (mut w Watcher) store_error(name string, snapshot WatcherEntryState, message string, files []FileStamp) string {
+	mut previous := ''
+	w.mutex.lock()
+	if current := w.entries[name] {
+		if current.entry == snapshot.entry {
+			previous = current.last_error
+			w.entries[name] = WatcherEntryState{
+				entry:       snapshot.entry
+				root:        snapshot.root
+				output:      snapshot.output
+				css:         current.css
+				revision:    current.revision
+				files:       files
+				last_error:  message
+				dirty:       false
+				retry_delay: 0
+				retry_at:    0
+			}
+		}
+	}
+	w.mutex.unlock()
+	return previous
+}
+
+fn (mut w Watcher) retry_write(name string, snapshot WatcherEntryState) ErrorChange {
+	mut write_error := ''
+	if snapshot.output != '' {
+		write_atomic(snapshot.output, snapshot.css) or {
+			write_error = error_text(err)
+		}
+	}
+
+	mut delay := time.Duration(0)
+	mut retry_at := i64(0)
+	if write_error != '' {
+		delay = if snapshot.retry_delay == 0 { w.interval } else { snapshot.retry_delay * 2 }
+		if delay > 30 * time.second {
+			delay = 30 * time.second
+		}
+		retry_at = time.now().unix_milli() + delay.milliseconds()
+	}
+
+	mut previous := ''
+	w.mutex.lock()
+	if current := w.entries[name] {
+		if current.entry == snapshot.entry {
+			previous = current.last_error
+			w.entries[name] = WatcherEntryState{
+				entry:       current.entry
+				root:        current.root
+				output:      current.output
+				css:         current.css
+				revision:    current.revision
+				files:       current.files
+				last_error:  write_error
+				dirty:       write_error != ''
+				retry_delay: delay
+				retry_at:    retry_at
+			}
+		}
+	}
+	w.mutex.unlock()
+	return ErrorChange{
+		name:     name
+		previous: previous
+		current:  write_error
+	}
+}
+
+fn (w &Watcher) notify_error_change(name string, previous string, current string) {
+	if current == previous {
+		return
+	}
+	if current == '' {
+		if callback := w.on_recover {
+			callback(name)
+		} else {
+			default_watcher_recovery(name)
+		}
+		return
+	}
+	if callback := w.on_error {
+		callback(name, current)
+	} else {
+		default_watcher_error(name, current)
+	}
+}
+
+fn error_text(err IError) string {
+	if err is BundleError {
+		return err.describe()
+	}
+	return err.msg()
+}
+
+fn refresh_stamps(files []FileStamp, err IError) []FileStamp {
+	mut next := []FileStamp{cap: files.len + 1}
+	mut known := map[string]bool{}
+	for stamp in files {
+		next << file_stamp(stamp.path)
+		known[stamp.path] = true
+	}
+	if err is BundleError {
+		for path in err.files {
+			if path != '' && !known[path] {
+				next << file_stamp(path)
+				known[path] = true
+			}
+		}
+		if err.file != '' && !known[err.file] {
+			next << file_stamp(err.file)
+		}
+	}
+	return next
+}
+
+fn watch_loop(mut w Watcher) {
+	defer { w.wg.done() }
+	for {
+		w.mutex.lock()
+		running := w.running
+		w.mutex.unlock()
+		if !running {
+			return
+		}
+		w.revalidate()
+		w.mutex.lock()
+		still_running := w.running
+		w.mutex.unlock()
+		if !still_running {
+			return
+		}
+		time.sleep(w.interval)
+	}
+}
+
+fn file_stamp(path string) FileStamp {
+	st := os.stat(path) or {
+		return FileStamp{
+			path:  path
+			mtime: 0
+			size:  0
+		}
+	}
+	return FileStamp{
+		path:  path
+		mtime: st.mtime
+		size:  st.size
+	}
+}
+
+fn stamps_changed(stamps []FileStamp) bool {
+	for stamp in stamps {
+		now := file_stamp(stamp.path)
+		if now.mtime != stamp.mtime || now.size != stamp.size {
+			return true
+		}
+	}
+	return false
+}

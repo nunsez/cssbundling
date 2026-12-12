@@ -1,0 +1,2 @@
+/* error: cycle
+   a.css -> b.css -> a.css */

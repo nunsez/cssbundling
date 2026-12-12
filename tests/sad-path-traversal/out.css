@@ -1,0 +1,2 @@
+/* error: path-outside-root
+   ../outside.css escapes the entry directory */

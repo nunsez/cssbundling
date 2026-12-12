@@ -1,0 +1,2 @@
+/* error: unsupported-construct
+   @charset inside an imported sheet (hoist it or reject) */

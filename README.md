@@ -1,0 +1,148 @@
+# cssbundling
+
+Inlines top-level CSS `@import`s into one sheet and, in development, rebuilds it
+when a source changes. Standard library only.
+
+## Bundling
+
+```v okfmt
+import cssbundling
+
+css := cssbundling.bundle('styles/app.css')!
+```
+
+Imports resolve relative to the **importing file**, and the entry directory is
+the boundary imports may not escape. Widen it explicitly:
+
+```v okfmt
+out := cssbundling.bundle_with_files('styles/app.css', root: 'styles')!
+println(out.css)
+println(out.files) // absolute paths read, for your own invalidation
+```
+
+For a production artifact, write it atomically; a failed write leaves the old
+file in place:
+
+```v okfmt
+cssbundling.bundle_to('styles/app.css', 'static/css/app.css')!
+```
+
+Several targets are validated as one set before anything is written, then
+committed together — if a rename fails, the backups are restored:
+
+```v okfmt
+outputs := cssbundling.bundle_jobs([
+	cssbundling.BuildJob{
+		entry:  'styles/app.css'
+		root:   'styles'
+		output: 'static/css/app.css'
+	},
+	cssbundling.BuildJob{
+		entry:  'styles/print.css'
+		root:   'styles'
+		output: 'static/css/print.css'
+	},
+])!
+cssbundling.write_atomic_many(outputs)!
+```
+
+`bundle_jobs` rejects duplicate outputs and any output that is an entry or any
+job's source. `bundle_many` bundles entries without writing.
+
+## Watching
+
+`Watcher` builds every entrypoint, keeps the last good bundle in memory and
+polls the sources (`mtime + size`) from one background thread:
+
+```v okfmt
+fn on_css_error(name string, message string) {
+	eprintln('[css] ${name}: ${message}')
+}
+
+mut watcher := cssbundling.start_watcher(cssbundling.WatcherOptions{
+	entries:  [
+		cssbundling.WatcherEntry{
+			name:   'app'
+			entry:  'styles/app.css'
+			root:   'styles'
+			output: 'static/css/app.css'
+		},
+	]
+	on_error: on_css_error
+})!
+defer { watcher.stop() }
+
+css := watcher.css('app')!
+```
+
+- `name` is the cache key (defaults to `entry`); `root` defaults to the entry
+  directory; `output` is optional. `interval` defaults to 250 ms.
+- A failed rebuild keeps the previous bundle and records `last_error(name)`
+  (`file:line` when known). A broken first build does not abort construction: an
+  existing output file becomes the last good CSS, and `css()` returns `''` until
+  the first success — check `last_error` before serving from memory.
+- Errors and recoveries go to stderr with a `[cssbundling]` prefix unless
+  `on_error` / `on_recover` override it. Callbacks fire when the error text
+  changes, not on every retry, and must not call `stop()`.
+- `start()` may run before entries exist; `add()` adds one at runtime and
+  validates it against the existing set; `revalidate()` rebuilds synchronously;
+  `stop()` is idempotent.
+- The whole entry set is validated up front: duplicate names or outputs, and an
+  output that is an entry or another entry's source or import target.
+
+```v okfmt
+watcher.add(cssbundling.WatcherEntry{
+	entry:  'styles/print.css'
+	output: 'static/css/print.css'
+})!
+```
+
+## Output
+
+1. Every top-level `@import` is replaced by the recursively bundled sheet;
+   imports inside a rule or at-rule are an error.
+2. Wrapper order, outer to inner: `@layer` → `@supports` → `@media`. A bare
+   `layer` becomes an anonymous `@layer { … }`.
+3. A top-level `@layer` block gets a blank line before its closing `}` and, when
+   content follows, after the block. Other inlined sheets add no blank lines;
+   whitespace around the replaced at-rule is collapsed.
+4. A leading `@charset` stays first; a UTF-8 BOM is stripped; CRLF is preserved.
+5. Comments and formatting are kept as written — there is no minifier.
+
+## Errors
+
+`BundleError` is the only error type. `kind` is the machine-readable reason,
+`describe()` appends `file:line`, `chain` lists the import path of a cycle:
+
+```v okfmt
+css := cssbundling.bundle('styles/app.css') or {
+	if err is cssbundling.BundleError {
+		eprintln('${err.kind}: ${err.describe()}')
+		if err.kind == .cycle {
+			eprintln(err.chain)
+		}
+	}
+	return
+}
+```
+
+| `kind` | Meaning |
+|---|---|
+| `missing_file` | an imported file does not exist |
+| `cycle` | import cycle |
+| `path_outside_root` | import escapes the root |
+| `remote_url` | `http(s)://` or protocol-relative URL |
+| `invalid_position` | `@import` inside a block, or after a style rule |
+| `syntax` | malformed at-rule (e.g. missing `;`) |
+| `unsupported_construct` | cannot be inlined (`@charset` inside a wrapped sheet) |
+
+`label()` renders the kebab-case spelling of a kind (`path-outside-root`).
+
+## Development
+
+```sh
+v run make.vsh check   # no-thread-state, check-md, fmt, vet, test
+v run make.vsh help    # every flow
+```
+
+The gate and the fixture contract are in `CONTRIBUTING.md`.

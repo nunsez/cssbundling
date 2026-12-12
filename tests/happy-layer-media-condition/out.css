@@ -1,0 +1,6 @@
+@layer theme {
+@media screen and (min-width: 40em) {
+.a { color: red; }
+}
+
+}

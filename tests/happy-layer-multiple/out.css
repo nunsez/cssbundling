@@ -1,0 +1,9 @@
+@layer base {
+.a { color: red; }
+
+}
+
+@layer utils {
+.b { color: blue; }
+
+}

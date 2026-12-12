@@ -1,0 +1,3 @@
+@supports (selector("a")) {
+.a { color: red; }
+}

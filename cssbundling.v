@@ -1,0 +1,506 @@
+module cssbundling
+
+import os
+import time
+
+// BundleErrorKind is the machine-readable reason a bundle failed.
+pub enum BundleErrorKind {
+	missing_file
+	cycle
+	path_outside_root
+	remote_url
+	invalid_position
+	syntax
+	unsupported_construct
+}
+
+// BundleError is the only error type returned by this module.
+pub struct BundleError {
+pub:
+	kind    BundleErrorKind
+	message string
+	file    string
+	line    int
+	chain   []string
+	// files lists the source files read before the error; the watcher keeps
+	// them so a fix in any of them triggers a rebuild.
+	files []string
+}
+
+// msg returns the message with the source location, when known. It satisfies
+// `IError`; prefer `describe` when the result is rendered.
+pub fn (e BundleError) msg() string {
+	return e.describe()
+}
+
+// describe returns the message with the source location, when known.
+pub fn (e BundleError) describe() string {
+	if e.file == '' {
+		return e.message
+	}
+	if e.line > 0 {
+		return '${e.file}:${e.line}: ${e.message}'
+	}
+	return '${e.file}: ${e.message}'
+}
+
+// code returns the numeric value of `kind`, which `IError` requires. Classify
+// with `kind`, never with the number.
+pub fn (e BundleError) code() int {
+	return int(e.kind)
+}
+
+// label returns the fixture spelling of the error kind (`path-outside-root`).
+pub fn (kind BundleErrorKind) label() string {
+	return kind.str().replace('_', '-')
+}
+
+// BundleOptions configures one bundle run.
+@[params]
+pub struct BundleOptions {
+pub:
+	// root is the directory imports may not escape. Empty means the entry
+	// directory.
+	root string
+}
+
+// BundleOutput is the bundle plus every file read to produce it. The file
+// list is what the dev watcher revalidates.
+pub struct BundleOutput {
+pub:
+	css   string
+	files []string
+}
+
+// bundle inlines every top-level @import of entry.
+pub fn bundle(entry string) !string {
+	return bundle_with(entry)
+}
+
+// bundle_with inlines every top-level @import of entry with explicit options.
+pub fn bundle_with(entry string, opts BundleOptions) !string {
+	out := bundle_with_files(entry, opts)!
+	return out.css
+}
+
+// bundle_many bundles several entrypoints with the same options, in order.
+pub fn bundle_many(entries []string, opts BundleOptions) ![]string {
+	mut result := []string{cap: entries.len}
+	for entry in entries {
+		result << bundle_with(entry, opts)!
+	}
+	return result
+}
+
+// bundle_to bundles entry and writes the result to output atomically.
+pub fn bundle_to(entry string, output string, opts BundleOptions) !string {
+	if same_path(entry, output) {
+		return error('output must differ from entry: ${output}')
+	}
+	out := bundle_with_files(entry, opts)!
+	if output_conflicts(out.files, output) {
+		return error('output would overwrite a source file: ${output}')
+	}
+	write_atomic(output, out.css)!
+	return out.css
+}
+
+fn output_conflicts(files []string, output string) bool {
+	for file in files {
+		if same_path(file, output) {
+			return true
+		}
+	}
+	return false
+}
+
+fn same_path(a string, b string) bool {
+	left := canonical_path(a)
+	right := canonical_path(b)
+	$if windows {
+		return left.to_lower() == right.to_lower()
+	} $else {
+		return left == right
+	}
+}
+
+// canonical_path resolves symlinks in the existing part of the path, so two
+// spellings of the same not-yet-created file compare equal (e.g. /var vs
+// /private/var on macOS).
+fn canonical_path(path string) string {
+	abs := os.norm_path(os.abs_path(path))
+	if os.exists(abs) {
+		return os.real_path(abs)
+	}
+	mut parent := os.dir(abs)
+	mut rel := os.base(abs)
+	for {
+		if parent == '' || parent == abs {
+			break
+		}
+		if os.exists(parent) {
+			return os.join_path(os.real_path(parent), rel)
+		}
+		next := os.dir(parent)
+		if next == parent {
+			break
+		}
+		rel = os.join_path(os.base(parent), rel)
+		parent = next
+	}
+	return abs
+}
+
+// bundle_with_files returns the bundle and the absolute paths it read.
+pub fn bundle_with_files(entry string, opts BundleOptions) !BundleOutput {
+	if !os.is_file(entry) {
+		return BundleError{
+			kind:    .missing_file
+			message: 'not found'
+			file:    entry
+		}
+	}
+	entry_abs := os.real_path(entry)
+	root := if opts.root == '' {
+		os.dir(entry_abs)
+	} else if os.exists(opts.root) {
+		os.real_path(opts.root)
+	} else {
+		os.norm_path(os.abs_path(opts.root))
+	}
+	mut ctx := BundleContext{
+		root:  root
+		entry: entry_abs
+	}
+	ctx.stack << entry_abs
+	css := ctx.bundle_file(entry_abs, true) or {
+		if err is BundleError {
+			return BundleError{
+				kind:    err.kind
+				message: err.message
+				file:    err.file
+				line:    err.line
+				chain:   err.chain
+				files:   ctx.files
+			}
+		}
+		return err
+	}
+	return BundleOutput{
+		css:   css
+		files: ctx.files
+	}
+}
+
+// BundleContext is the recursive state of one bundle run.
+struct BundleContext {
+	root  string
+	entry string
+mut:
+	stack []string
+	files []string
+}
+
+fn (mut ctx BundleContext) bundle_file(path string, is_entry bool) !string {
+	source := os.read_file(path) or {
+		return BundleError{
+			kind:    .missing_file
+			message: 'not found'
+			file:    path
+		}
+	}
+	if path !in ctx.files {
+		ctx.files << path
+	}
+	return scan_file(source, path, is_entry, mut ctx)!
+}
+
+fn (mut ctx BundleContext) import_file(written string, importer string) !string {
+	lower := written.to_lower()
+	if lower.starts_with('http://') || lower.starts_with('https://') || written.starts_with('//') {
+		return BundleError{
+			kind:    .remote_url
+			message: written
+			file:    importer
+		}
+	}
+	if written == '' {
+		return BundleError{
+			kind:    .syntax
+			message: 'empty @import url'
+			file:    importer
+		}
+	}
+	mut resolved := os.norm_path(os.join_path(os.dir(importer), written))
+	if os.exists(resolved) {
+		resolved = os.real_path(resolved)
+	}
+	if !ctx.inside_root(resolved) {
+		return BundleError{
+			kind:    .path_outside_root
+			message: '${written} escapes the entry directory'
+			file:    importer
+		}
+	}
+	if !os.is_file(resolved) {
+		return BundleError{
+			kind:    .missing_file
+			message: '${written} not found'
+			file:    resolved
+		}
+	}
+	if resolved in ctx.stack {
+		index := ctx.stack.index(resolved)
+		mut chain := []string{cap: ctx.stack.len - index + 1}
+		for item in ctx.stack[index..] {
+			chain << ctx.display(item)
+		}
+		chain << ctx.display(resolved)
+		return BundleError{
+			kind:    .cycle
+			message: chain.join(' -> ')
+			file:    importer
+			chain:   chain
+		}
+	}
+	ctx.stack << resolved
+	defer {
+		ctx.stack.pop()
+	}
+	return ctx.bundle_file(resolved, false)!
+}
+
+fn (ctx &BundleContext) inside_root(path string) bool {
+	if path == ctx.root {
+		return true
+	}
+	prefix := if ctx.root.ends_with(os.path_separator) {
+		ctx.root
+	} else {
+		ctx.root + os.path_separator
+	}
+	return path.starts_with(prefix)
+}
+
+fn (ctx &BundleContext) display(path string) string {
+	if path == ctx.root {
+		return os.base(path)
+	}
+	prefix := if ctx.root.ends_with(os.path_separator) {
+		ctx.root
+	} else {
+		ctx.root + os.path_separator
+	}
+	if path.starts_with(prefix) {
+		return path[prefix.len..]
+	}
+	return path
+}
+
+// write_atomic writes content through a temp file in the same directory.
+pub fn write_atomic(path string, content string) ! {
+	if path == '' {
+		return error('empty output path')
+	}
+	if os.is_dir(path) {
+		return error('output path is a directory: ${path}')
+	}
+	cleanup_stale(path)
+	dir := os.dir(path)
+	if dir != '' && dir != '.' {
+		os.mkdir_all(dir) or { return error('create ${dir}: ${err.msg()}') }
+	}
+	tmp := '${path}.tmp.${os.getpid()}.${time.now().unix_nano()}'
+	os.write_file(tmp, content) or {
+		os.rm(tmp) or {}
+		return error('write ${path}: ${err.msg().replace(tmp, path)}')
+	}
+	os.mv(tmp, path) or {
+		os.rm(tmp) or {}
+		return error('replace ${path}: ${err.msg().replace(tmp, path)}')
+	}
+}
+
+// BuildJob is one entrypoint and the file its bundle is written to.
+pub struct BuildJob {
+pub:
+	entry string
+	// root is the import boundary; empty means the entry directory.
+	root   string
+	output string
+}
+
+// bundle_jobs bundles every job in memory and validates the output set:
+// outputs must differ from entries and from each other, and must not overwrite
+// any source of any job. It writes nothing; use write_atomic_many() to commit.
+pub fn bundle_jobs(jobs []BuildJob) ![]OutputFile {
+	if jobs.len == 0 {
+		return []OutputFile{}
+	}
+	mut seen := []string{cap: jobs.len}
+	for job in jobs {
+		if job.entry == '' {
+			return error('empty entry path')
+		}
+		if job.output == '' {
+			return error('empty output path')
+		}
+		if same_path(job.entry, job.output) {
+			return error('output must differ from entry: ${job.output}')
+		}
+		if output_conflicts(seen, job.output) {
+			return error('duplicate output path "${job.output}"')
+		}
+		seen << job.output
+	}
+	mut built := []BundleOutput{cap: jobs.len}
+	mut outputs := []OutputFile{cap: jobs.len}
+	for job in jobs {
+		out := bundle_with_files(job.entry, root: job.root)!
+		built << out
+		outputs << OutputFile{
+			path:    job.output
+			content: out.css
+		}
+	}
+	mut sources := []string{}
+	for out in built {
+		for file in out.files {
+			if file !in sources {
+				sources << file
+			}
+		}
+	}
+	for job in jobs {
+		if output_conflicts(sources, job.output) {
+			return error('output would overwrite a source file: ${job.output}')
+		}
+	}
+	return outputs
+}
+
+// OutputFile is one target of write_atomic_many.
+pub struct OutputFile {
+pub:
+	path    string
+	content string
+}
+
+// write_atomic_many writes several files as one best-effort transaction: all
+// temp files are prepared first, existing outputs are backed up, then the temps
+// are renamed. If a rename fails, the backups are restored.
+pub fn write_atomic_many(files []OutputFile) ! {
+	if files.len == 0 {
+		return
+	}
+	mut seen := []string{}
+	for file in files {
+		if file.path == '' {
+			return error('empty output path')
+		}
+		for key in seen {
+			if same_path(key, file.path) {
+				return error('duplicate output path "${file.path}"')
+			}
+		}
+		seen << file.path
+		if os.is_dir(file.path) {
+			return error('output path is a directory: ${file.path}')
+		}
+	}
+
+	for file in files {
+		cleanup_stale(file.path)
+	}
+
+	mut temps := []string{cap: files.len}
+	for file in files {
+		dir := os.dir(file.path)
+		if dir != '' && dir != '.' {
+			os.mkdir_all(dir) or {
+				remove_files(temps)
+				return error('create ${dir}: ${err.msg()}')
+			}
+		}
+		tmp := '${file.path}.tmp.${os.getpid()}.${time.now().unix_nano()}.${temps.len}'
+		os.write_file(tmp, file.content) or {
+			remove_files(temps)
+			return error('write ${file.path}: ${err.msg().replace(tmp, file.path)}')
+		}
+		temps << tmp
+	}
+
+	mut backups := []string{cap: files.len}
+	for file in files {
+		if os.exists(file.path) {
+			backup := '${file.path}.bak.${os.getpid()}.${time.now().unix_nano()}.${backups.len}'
+			os.mv(file.path, backup) or {
+				mut messages := restore_backups(files, backups)
+				messages << 'backup ${file.path}: ${err.msg().replace(backup, file.path)}'
+				remove_files(temps)
+				return error(messages.join('; '))
+			}
+			backups << backup
+		} else {
+			backups << ''
+		}
+	}
+
+	for i, file in files {
+		os.mv(temps[i], file.path) or {
+			mut messages := restore_backups(files, backups)
+			messages << 'rename ${file.path}: ${err.msg().replace(temps[i], file.path)}'
+			remove_files(temps[i..])
+			return error(messages.join('; '))
+		}
+	}
+	remove_files(backups)
+}
+
+fn restore_backups(files []OutputFile, backups []string) []string {
+	mut messages := []string{}
+	for i, backup in backups {
+		if backup != '' {
+			os.mv(backup, files[i].path) or {
+				messages << 'restore ${files[i].path}: ${err.msg().replace(backup, files[i].path)}'
+			}
+		} else {
+			// The target did not exist before this run; drop a partially
+			// committed file so the failed transaction leaves no trace.
+			os.rm(files[i].path) or {
+				messages << 'remove ${files[i].path}: ${err.msg()}'
+			}
+		}
+	}
+	return messages
+}
+
+// cleanup_stale removes temp/backup files left by a crashed writer. Only files
+// older than an hour are touched, so an active writer is never disturbed.
+fn cleanup_stale(path string) {
+	dir := os.dir(path)
+	if dir == '' {
+		return
+	}
+	base := os.base(path)
+	names := os.ls(dir) or { return }
+	now := time.now().unix()
+	for name in names {
+		if !name.starts_with('${base}.tmp.') && !name.starts_with('${base}.bak.') {
+			continue
+		}
+		full := os.join_path(dir, name)
+		st := os.stat(full) or { continue }
+		if now - st.mtime > 3600 {
+			os.rm(full) or {}
+		}
+	}
+}
+
+fn remove_files(paths []string) {
+	for path in paths {
+		if path != '' {
+			os.rm(path) or {}
+		}
+	}
+}
