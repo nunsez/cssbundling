@@ -192,6 +192,9 @@ fn with_blank_line_before_close(content string, eol string) string {
 	return out
 }
 
+// trim_indent collapses the whitespace that precedes a replaced @import: a run
+// that only indents the at-rule disappears, a run that follows content on the
+// same line becomes one space.
 fn trim_indent(mut out []u8) {
 	mut cut := out.len
 	for cut > 0 {
@@ -202,10 +205,13 @@ fn trim_indent(mut out []u8) {
 			break
 		}
 	}
-	if cut == 0 || out[cut - 1] == `\n` {
-		if cut < out.len {
-			out = out[..cut]
-		}
+	if cut == out.len {
+		return
+	}
+	after_newline := cut == 0 || out[cut - 1] == `\n`
+	out = out[..cut]
+	if !after_newline {
+		out << ` `
 	}
 }
 
