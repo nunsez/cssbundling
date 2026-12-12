@@ -72,13 +72,9 @@ pub:
 	files []string
 }
 
-// bundle inlines every top-level @import of entry.
-pub fn bundle(entry string) !string {
-	return bundle_with(entry)
-}
-
-// bundle_with inlines every top-level @import of entry with explicit options.
-pub fn bundle_with(entry string, opts BundleOptions) !string {
+// bundle inlines every top-level @import of entry. The root defaults to the
+// entry directory, as BundleOptions states.
+pub fn bundle(entry string, opts BundleOptions) !string {
 	out := bundle_with_files(entry, opts)!
 	return out.css
 }
@@ -87,7 +83,7 @@ pub fn bundle_with(entry string, opts BundleOptions) !string {
 pub fn bundle_many(entries []string, opts BundleOptions) ![]string {
 	mut result := []string{cap: entries.len}
 	for entry in entries {
-		result << bundle_with(entry, opts)!
+		result << bundle(entry, opts)!
 	}
 	return result
 }
