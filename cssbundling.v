@@ -299,30 +299,39 @@ fn is_absolute_url(written string) bool {
 }
 
 fn (ctx &BundleContext) inside_root(path string) bool {
-	if path == ctx.root {
-		return true
-	}
-	prefix := if ctx.root.ends_with(os.path_separator) {
-		ctx.root
-	} else {
-		ctx.root + os.path_separator
-	}
-	return path.starts_with(prefix)
+	return same_path(path, ctx.root) || path_has_prefix(path, child_prefix(ctx.root))
 }
 
 fn (ctx &BundleContext) display(path string) string {
-	if path == ctx.root {
+	if same_path(path, ctx.root) {
 		return os.base(path)
 	}
-	prefix := if ctx.root.ends_with(os.path_separator) {
-		ctx.root
-	} else {
-		ctx.root + os.path_separator
-	}
-	if path.starts_with(prefix) {
+	prefix := child_prefix(ctx.root)
+	if path_has_prefix(path, prefix) {
 		return path[prefix.len..]
 	}
 	return path
+}
+
+// child_prefix returns the prefix that marks a path as a child of root.
+fn child_prefix(root string) string {
+	if root.ends_with(os.path_separator) {
+		return root
+	}
+	return root + os.path_separator
+}
+
+// path_has_prefix reports whether path starts with prefix, ignoring case on
+// Windows the way the filesystem does.
+fn path_has_prefix(path string, prefix string) bool {
+	if path.len < prefix.len {
+		return false
+	}
+	$if windows {
+		return path[..prefix.len].to_lower() == prefix.to_lower()
+	} $else {
+		return path[..prefix.len] == prefix
+	}
 }
 
 // write_atomic writes content through a temp file in the same directory.
