@@ -156,12 +156,6 @@ fn scan_file(source string, file_path string, is_entry bool, mut ctx BundleConte
 			stmt_start = i
 			continue
 		}
-		if c == `;` {
-			out << c
-			i++
-			stmt_start = i
-			continue
-		}
 		out << c
 		i++
 	}
