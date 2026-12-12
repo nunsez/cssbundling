@@ -127,7 +127,11 @@ fn unescape_css(value string) string {
 				|| value[i] == `\r`) {
 				i++
 			}
-			if code > 0 && code <= 0x10FFFF {
+			// A NUL or a surrogate is not a valid scalar value; the CSS syntax
+			// spec maps both to U+FFFD.
+			if code == 0 || (code >= 0xD800 && code <= 0xDFFF) {
+				out << rune(0xFFFD).str().bytes()
+			} else if code <= 0x10FFFF {
 				out << rune(code).str().bytes()
 			}
 			continue
@@ -206,37 +210,37 @@ fn (c &Cursor) starts_ident_ci(word string) bool {
 	return true
 }
 
-fn parse_import_prelude(text string, start int, file_path string, import_start int) !ImportPrelude {
+fn parse_import_prelude(text string, start int, file_path string, import_start int, idx LineIndex) !ImportPrelude {
 	mut cur := Cursor{
 		text: text
 		i:    start
 	}
 	cur.skip_ws_comments()!
 	if cur.at_end() {
-		return syntax_error(file_path, text, import_start, 'missing semicolon after @import')
+		return syntax_error(idx, file_path, import_start, 'missing semicolon after @import')
 	}
 
 	mut url := ''
 	ch := cur.text[cur.i]
 	if ch == `"` || ch == `'` {
 		url = cur.parse_string_value() or {
-			return syntax_error(file_path, text, cur.i, 'unterminated @import url')
+			return syntax_error(idx, file_path, cur.i, 'unterminated @import url')
 		}
 	} else if is_ident_start(ch) {
 		word_start := cur.i
 		word := cur.read_ident()
 		if word.to_lower() != 'url' {
-			return syntax_error(file_path, text, word_start, 'invalid @import url')
+			return syntax_error(idx, file_path, word_start, 'invalid @import url')
 		}
 		cur.skip_ws_comments()!
 		if cur.at_end() || cur.text[cur.i] != `(` {
-			return syntax_error(file_path, text, word_start, 'invalid @import url')
+			return syntax_error(idx, file_path, word_start, 'invalid @import url')
 		}
 		url = cur.parse_url_value() or {
-			return syntax_error(file_path, text, word_start, 'invalid url() in @import')
+			return syntax_error(idx, file_path, word_start, 'invalid url() in @import')
 		}
 	} else {
-		return syntax_error(file_path, text, cur.i, 'invalid @import url')
+		return syntax_error(idx, file_path, cur.i, 'invalid @import url')
 	}
 
 	cur.skip_ws_comments()!
@@ -248,11 +252,11 @@ fn parse_import_prelude(text string, start int, file_path string, import_start i
 		cur.skip_ws_comments()!
 		if !cur.at_end() && cur.text[cur.i] == `(` {
 			inner := cur.read_paren_group() or {
-				return syntax_error(file_path, text, cur.i, 'unterminated layer()')
+				return syntax_error(idx, file_path, cur.i, 'unterminated layer()')
 			}
 			name := inner.trim_space()
 			if name == '' {
-				return syntax_error(file_path, text, cur.i, 'empty layer name')
+				return syntax_error(idx, file_path, cur.i, 'empty layer name')
 			}
 			layer = name
 		} else {
@@ -266,14 +270,14 @@ fn parse_import_prelude(text string, start int, file_path string, import_start i
 		cur.i += 8
 		cur.skip_ws_comments()!
 		if cur.at_end() || cur.text[cur.i] != `(` {
-			return syntax_error(file_path, text, cur.i, 'invalid supports()')
+			return syntax_error(idx, file_path, cur.i, 'invalid supports()')
 		}
 		inner := cur.read_paren_group() or {
-			return syntax_error(file_path, text, cur.i, 'unterminated supports()')
+			return syntax_error(idx, file_path, cur.i, 'unterminated supports()')
 		}
 		value := inner.trim_space()
 		if value == '' {
-			return syntax_error(file_path, text, cur.i, 'empty supports()')
+			return syntax_error(idx, file_path, cur.i, 'empty supports()')
 		}
 		supports = value
 		cur.skip_ws_comments()!
@@ -285,13 +289,13 @@ fn parse_import_prelude(text string, start int, file_path string, import_start i
 		ch2 := cur.text[cur.i]
 		if ch2 == `"` || ch2 == `'` {
 			cur.i = skip_string(cur.text, cur.i) or {
-				return syntax_error(file_path, text, cur.i, 'unterminated string in @import')
+				return syntax_error(idx, file_path, cur.i, 'unterminated string in @import')
 			}
 			continue
 		}
 		if ch2 == `/` && cur.i + 1 < cur.text.len && cur.text[cur.i + 1] == `*` {
 			cur.i = skip_comment(cur.text, cur.i) or {
-				return syntax_error(file_path, text, cur.i, 'unterminated comment in @import')
+				return syntax_error(idx, file_path, cur.i, 'unterminated comment in @import')
 			}
 			continue
 		}
@@ -304,12 +308,12 @@ fn parse_import_prelude(text string, start int, file_path string, import_start i
 		} else if ch2 == `;` && paren_depth == 0 {
 			break
 		} else if ch2 == `{` || ch2 == `}` {
-			return syntax_error(file_path, text, cur.i, 'missing semicolon after @import')
+			return syntax_error(idx, file_path, cur.i, 'missing semicolon after @import')
 		}
 		cur.i++
 	}
 	if cur.at_end() {
-		return syntax_error(file_path, text, import_start, 'missing semicolon after @import')
+		return syntax_error(idx, file_path, import_start, 'missing semicolon after @import')
 	}
 	media := cur.text[media_start..cur.i].trim_space()
 	cur.i++ // the semicolon
@@ -324,11 +328,11 @@ fn parse_import_prelude(text string, start int, file_path string, import_start i
 	}
 }
 
-fn syntax_error(file_path string, text string, index int, message string) IError {
+fn syntax_error(idx LineIndex, file_path string, index int, message string) IError {
 	return BundleError{
 		kind:    .syntax
 		message: message
 		file:    file_path
-		line:    line_at(text, index)
+		line:    idx.line(index)
 	}
 }

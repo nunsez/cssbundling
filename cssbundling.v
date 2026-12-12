@@ -6,6 +6,7 @@ import time
 // BundleErrorKind is the machine-readable reason a bundle failed.
 pub enum BundleErrorKind {
 	missing_file
+	unreadable
 	cycle
 	path_outside_root
 	remote_url
@@ -76,15 +77,45 @@ pub:
 }
 
 // bundle inlines every top-level @import of entry. The root defaults to the
-// entry directory, as BundleOptions states.
-pub fn bundle(entry string, opts BundleOptions) !string {
-	out := bundle_with_files(entry, opts)!
-	return out.css
+// entry directory, as BundleOptions states. The result carries the CSS and the
+// absolute paths read, so a caller can invalidate its own cache.
+pub fn bundle(entry string, opts BundleOptions) !BundleOutput {
+	if !os.is_file(entry) {
+		return BundleError{
+			kind:    .missing_file
+			message: 'not found'
+			file:    entry
+		}
+	}
+	entry_abs := os.real_path(entry)
+	mut root := os.dir(entry_abs)
+	if opts.root != '' {
+		if !os.is_dir(opts.root) {
+			return error('import root is not a directory: ${opts.root}')
+		}
+		root = os.real_path(opts.root)
+	}
+	mut ctx := BundleContext{
+		root:  root
+		entry: entry_abs
+	}
+	ctx.stack << entry_abs
+	css := ctx.bundle_file(entry_abs, true) or {
+		if err is BundleError {
+			return err.with_files(ctx.files)
+		}
+		return err
+	}
+	return BundleOutput{
+		entry: entry_abs
+		css:   css
+		files: ctx.files
+	}
 }
 
 // bundle_many bundles several entrypoints with the same options, in order.
-pub fn bundle_many(entries []string, opts BundleOptions) ![]string {
-	mut result := []string{cap: entries.len}
+pub fn bundle_many(entries []string, opts BundleOptions) ![]BundleOutput {
+	mut result := []BundleOutput{cap: entries.len}
 	for entry in entries {
 		result << bundle(entry, opts)!
 	}
@@ -97,7 +128,7 @@ pub fn bundle_to(entry string, output string, opts BundleOptions) !BundleOutput 
 	if same_path(entry, output) {
 		return error('output must differ from entry: ${output}')
 	}
-	out := bundle_with_files(entry, opts)!
+	out := bundle(entry, opts)!
 	if output_conflicts(out.files, output) {
 		return error('output would overwrite a source file: ${output}')
 	}
@@ -115,6 +146,9 @@ fn output_conflicts(files []string, output string) bool {
 }
 
 fn same_path(a string, b string) bool {
+	if a == b {
+		return true
+	}
 	left := canonical_path(a)
 	right := canonical_path(b)
 	$if windows {
@@ -151,41 +185,6 @@ fn canonical_path(path string) string {
 	return abs
 }
 
-// bundle_with_files returns the bundle and the absolute paths it read.
-pub fn bundle_with_files(entry string, opts BundleOptions) !BundleOutput {
-	if !os.is_file(entry) {
-		return BundleError{
-			kind:    .missing_file
-			message: 'not found'
-			file:    entry
-		}
-	}
-	entry_abs := os.real_path(entry)
-	mut root := os.dir(entry_abs)
-	if opts.root != '' {
-		if !os.is_dir(opts.root) {
-			return error('import root is not a directory: ${opts.root}')
-		}
-		root = os.real_path(opts.root)
-	}
-	mut ctx := BundleContext{
-		root:  root
-		entry: entry_abs
-	}
-	ctx.stack << entry_abs
-	css := ctx.bundle_file(entry_abs, true) or {
-		if err is BundleError {
-			return err.with_files(ctx.files)
-		}
-		return err
-	}
-	return BundleOutput{
-		entry: entry_abs
-		css:   css
-		files: ctx.files
-	}
-}
-
 // with_files returns the error carrying the sources read before it. The list is
 // what the watcher tracks, so a fix in any of them triggers a rebuild.
 fn (e BundleError) with_files(files []string) BundleError {
@@ -209,9 +208,25 @@ mut:
 }
 
 fn (mut ctx BundleContext) bundle_file(path string, is_entry bool) !string {
-	source := os.read_file(path) or { return error('read ${path}: ${err.msg()}') }
+	// Track the path before reading: a file that fails to read is still a source
+	// whose change must trigger a rebuild, and `with_files` attaches the list to
+	// every BundleError raised from here on.
 	if path !in ctx.files {
 		ctx.files << path
+	}
+	source := os.read_file(path) or {
+		if !os.exists(path) {
+			return BundleError{
+				kind:    .missing_file
+				message: 'not found'
+				file:    path
+			}
+		}
+		return BundleError{
+			kind:    .unreadable
+			message: 'cannot read: ${err.msg()}'
+			file:    path
+		}
 	}
 	return scan_file(source, path, is_entry, mut ctx)!
 }
@@ -402,11 +417,13 @@ pub fn bundle_jobs(jobs []BuildJob) ![]OutputFile {
 	mut built := []BundleOutput{cap: jobs.len}
 	mut outputs := []OutputFile{cap: jobs.len}
 	for job in jobs {
-		out := bundle_with_files(job.entry, root: job.root)!
+		out := bundle(job.entry, root: job.root)!
 		built << out
 		outputs << OutputFile{
 			path:    job.output
 			content: out.css
+			entry:   out.entry
+			files:   out.files
 		}
 	}
 	mut sources := []string{}
@@ -425,11 +442,17 @@ pub fn bundle_jobs(jobs []BuildJob) ![]OutputFile {
 	return outputs
 }
 
-// OutputFile is one target of write_atomic_many.
+// OutputFile is one target of write_atomic_many. entry and files are the
+// provenance of content, so a caller can invalidate its own cache; write_atomic_many
+// ignores them.
 pub struct OutputFile {
 pub:
 	path    string
 	content string
+	// entry is the absolute path of the entrypoint that produced content.
+	entry string
+	// files lists the absolute paths read to produce content.
+	files []string
 }
 
 // write_atomic_many writes several files as one best-effort transaction: all
@@ -510,7 +533,7 @@ fn restore_backups(files []OutputFile, backups []string) []string {
 			os.mv(backup, files[i].path) or {
 				messages << 'restore ${files[i].path}: ${err.msg().replace(backup, files[i].path)}'
 			}
-		} else {
+		} else if os.exists(files[i].path) {
 			// The target did not exist before this run; drop a partially
 			// committed file so the failed transaction leaves no trace.
 			os.rm(files[i].path) or {
@@ -544,8 +567,9 @@ fn cleanup_stale(path string) {
 }
 
 // is_own_temp_name reports whether name is a temp or backup file this module
-// creates for base: a numeric suffix after `.tmp.` or `.bak.`, never a
-// user file that merely shares the prefix.
+// creates for base. The suffix is exactly `<pid>.<nano>` or
+// `<pid>.<nano>.<index>`, so a user file that merely shares the prefix is never
+// matched.
 fn is_own_temp_name(name string, base string) bool {
 	tmp_prefix := '${base}.tmp.'
 	bak_prefix := '${base}.bak.'
@@ -557,12 +581,18 @@ fn is_own_temp_name(name string, base string) bool {
 	} else {
 		return false
 	}
-	if suffix == '' {
+	groups := suffix.split('.')
+	if groups.len < 2 || groups.len > 3 {
 		return false
 	}
-	for c in suffix {
-		if !(c >= `0` && c <= `9`) && c != `.` {
+	for group in groups {
+		if group == '' {
 			return false
+		}
+		for c in group {
+			if c < `0` || c > `9` {
+				return false
+			}
 		}
 	}
 	return true

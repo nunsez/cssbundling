@@ -8,17 +8,17 @@ when a source changes. Standard library only.
 ```v okfmt
 import cssbundling
 
-css := cssbundling.bundle('styles/app.css')!
+out := cssbundling.bundle('styles/app.css')!
+println(out.entry) // absolute path of the entrypoint
+println(out.css)
+println(out.files) // absolute paths read, for your own invalidation
 ```
 
 Imports resolve relative to the **importing file**, and the entry directory is
 the boundary imports may not escape. Widen it explicitly:
 
 ```v okfmt
-out := cssbundling.bundle_with_files('styles/app.css', root: 'styles')!
-println(out.entry) // absolute path of the entrypoint
-println(out.css)
-println(out.files) // absolute paths read, for your own invalidation
+out := cssbundling.bundle('styles/app.css', root: 'styles')!
 ```
 
 For a production artifact, write it atomically; a failed write leaves the old
@@ -48,12 +48,14 @@ cssbundling.write_atomic_many(outputs)!
 ```
 
 `bundle_jobs` rejects duplicate outputs and any output that is an entry or any
-job's source. `bundle_many` bundles entries without writing.
+job's source. Each `OutputFile` carries the `entry` and `files` of the bundle it
+came from, so the same list drives cache invalidation. `bundle_many` bundles
+entries without writing and returns one `BundleOutput` per entry.
 
 ## Watching
 
 `Watcher` builds every entrypoint, keeps the last good bundle in memory and
-polls the sources (`mtime + size`) from one background thread:
+polls the sources (`mtime + size + ctime`) from one background thread:
 
 ```v okfmt
 fn on_css_error(name string, message string) {
@@ -78,17 +80,20 @@ css := watcher.css('app')!
 
 - `name` is the cache key (defaults to `entry`); `root` defaults to the entry
   directory; `output` is optional. `interval` defaults to 250 ms.
-- A source is re-read when its `mtime` (whole seconds) or its size changes, so an
-  edit that keeps both inside the same second is not seen until the next write
-  moves one of them.
+- A source is re-read when its `mtime` (whole seconds), size or `ctime` changes,
+  so an edit that keeps all three inside the same second is not seen until the
+  next write moves one of them. `ctime` also catches a metadata-only change, such
+  as fixing permissions on an unreadable source.
 - A failed rebuild keeps the previous bundle and records `last_error(name)`
   (`file:line` when known). A broken first build does not abort construction: an
-  existing output file becomes the last good CSS, and `css()` returns `''` until
-  the first success — check `last_error` before serving from memory.
+  existing output file becomes the last good CSS, and `has_bundle(name)` stays
+  false until the first success — check it instead of `css() == ''`, because an
+  empty stylesheet is a legitimate bundle.
 - A failed **write** is not a failed rebuild: the new bundle stays in `css()` and
-  in `revision()`, `last_error` records the write error, and the write is
-  retried with backoff capped at 30 s. The output file lags the cache until a
-  retry succeeds; the disk is never the source of truth for the cache.
+  in `revision()`, `last_error` records the write error, `write_error(name)`
+  isolates it from a bundle failure, and the write is retried with backoff capped
+  at 30 s. The output file lags the cache until a retry succeeds; the disk is
+  never the source of truth for the cache.
 - Errors and recoveries go to stderr with a `[cssbundling]` prefix unless
   `on_error` / `on_recover` override it. Callbacks fire when the error text
   changes, not on every retry, and must not call `stop()`.
@@ -98,9 +103,11 @@ css := watcher.css('app')!
 - `remove(name)` drops an entry and stops watching it, `rebuild(name)` rebuilds
   one entry now whatever its stamps say and returns its error text, and
   `files(name)` lists the absolute paths it tracks.
-- `css(name)` is the last good bundle, `last_error(name)` the current error text,
-  `revision(name)` a content hash for cache busting, `names()` the sorted keys.
-  An unknown name is an error, never an empty value.
+- `css(name)` is the last good bundle, `has_bundle(name)` says whether there is
+  one to serve, `last_error(name)` the current error text, `write_error(name)`
+  the pending output write error, `revision(name)` a content hash for cache
+  busting, `names()` the sorted keys. An unknown name is an error, never an
+  empty value.
 - The whole entry set is validated up front: duplicate names or outputs, and an
   output that is an entry or another entry's source or import target.
 
@@ -132,7 +139,7 @@ machine-readable reason, `describe()` appends `file:line`, `chain` lists the
 import path of a cycle:
 
 ```v okfmt
-css := cssbundling.bundle('styles/app.css') or {
+_ := cssbundling.bundle('styles/app.css') or {
 	if err is cssbundling.BundleError {
 		eprintln('${err.kind}: ${err.describe()}')
 		if err.kind == .cycle {
@@ -146,6 +153,7 @@ css := cssbundling.bundle('styles/app.css') or {
 | `kind` | Meaning |
 |---|---|
 | `missing_file` | an imported file does not exist |
+| `unreadable` | a source exists but cannot be read |
 | `cycle` | import cycle |
 | `path_outside_root` | import escapes the root, or is an absolute url |
 | `remote_url` | `http(s)://` or protocol-relative URL |
@@ -153,9 +161,11 @@ css := cssbundling.bundle('styles/app.css') or {
 | `syntax` | malformed at-rule (e.g. missing `;`) |
 | `unsupported_construct` | cannot be inlined (`@charset` inside an imported sheet) |
 
-A configuration or IO failure is a plain `IError` with no `kind`: an empty or
-conflicting output path, a target that is a directory, a failed write, an
-unknown watcher entry. Those never describe a problem in the CSS, so branch on
+An **output** write or configuration failure is a plain `IError` with no `kind`:
+an empty or conflicting output path, a target that is a directory, a failed
+write, an unknown watcher entry. Those never describe a problem in the CSS. A
+source that exists but cannot be read is different: it is a bundle failure and
+is classified as `unreadable`, so the watcher keeps it in `files`. Branch on
 `err is BundleError` first and fall back to `err.msg()`:
 
 ```v okfmt

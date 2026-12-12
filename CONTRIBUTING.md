@@ -110,7 +110,9 @@ is a convenience, not a licence to make a helper `pub`.
   `-text` so Git never normalizes CRLF to LF. Do not re-save those files with an
   editor that strips CRLF.
 - A new error kind needs a row in *Error kinds*. The fixture directory name
-  states the behaviour; there is no separate case inventory to update.
+  states the behaviour; there is no separate case inventory to update. A kind
+  that a fixture cannot produce portably (`unreadable` needs a read failure)
+  is covered by a unit test instead.
 
 ## Formatting
 
@@ -127,8 +129,7 @@ is a convenience, not a licence to make a helper `pub`.
 - Constructors are `new_<thing>` (`new_watcher`) and the started variant says so
   (`start_watcher`). A variant that injects a dependency is
   `new_<thing>_with_<dep>`, so the plain name keeps the production default.
-- A boolean predicate reads as a question: `is_dirty()`, `has_entry()`,
-  `covers()`.
+- A boolean predicate reads as a question: `has_bundle()`.
 - Error kinds are `snake_case` enum values (`path_outside_root`); their fixture
   spelling is `label()`, which replaces `_` with `-`. Never hardcode the kebab
   spelling anywhere else.
@@ -145,10 +146,12 @@ is a convenience, not a licence to make a helper `pub`.
   is genuinely complex.
 - `BundleError` is the error type of a bundle failure: classify with `kind`,
   render with `describe()` (which appends `file:line` when known). `msg()` and
-  `code()` exist for `IError`; never classify with the number. A configuration
-  or IO failure — an empty or conflicting output path, a failed write, an
-  unknown watcher entry — is a plain `IError` without a `kind`, because it does
-  not describe a problem in the CSS.
+  `code()` exist for `IError`; never classify with the number. An **output**
+  write or configuration failure — an empty or conflicting output path, a failed
+  write, an unknown watcher entry — is a plain `IError` without a `kind`, because
+  it does not describe a problem in the CSS. A source that exists but cannot be
+  read is a bundle failure and is classified as `unreadable`, so the watcher
+  keeps it in `files`.
 - `BundleErrorKind` is frozen for 0.x. A new kind needs a fixture, a README row
   and a note in the changelog of the consuming project, because every consumer
   that switches on the enum must handle it.
@@ -159,11 +162,13 @@ is a convenience, not a licence to make a helper `pub`.
 
 Two channels, never merged:
 
-- `!` means the bundler could not produce a sheet: a missing file, a cycle, a
-  syntax error, an unsupported construct. The caller decides how to render it.
-- Absence is a value: `Watcher.css()` returns an empty string until the first
+- `!` means the bundler could not produce a sheet: a missing file, an
+  unreadable file, a cycle, a syntax error, an unsupported construct. The caller
+  decides how to render it.
+- Absence is a value: `Watcher.has_bundle(name)` is false until the first
   successful build, and `last_error()` returns an empty string when the entry is
-  healthy. Neither is an error.
+  healthy. Neither is an error. `css()` alone cannot tell an unbuilt entry from
+  an empty stylesheet, so do not use `css() == ''` as the absence check.
 
 - Never put user-facing text in an error. The message describes the CSS problem;
   the application maps `kind` to text.

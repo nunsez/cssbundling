@@ -48,12 +48,15 @@ pub:
 	on_recover ?WatcherRecoverFn
 }
 
-// FileStamp is the revalidation key of one source file. mtime is in seconds,
-// like os.stat exposes it; size covers same-second edits of a different length.
+// FileStamp is the revalidation key of one source file. mtime and ctime are in
+// seconds, like os.stat exposes them; size covers same-second edits of a
+// different length and ctime covers a metadata-only change such as a permission
+// fix on an unreadable source.
 struct FileStamp {
 	path  string
 	mtime i64
 	size  u64
+	ctime i64
 }
 
 // ErrorChange is a deferred on_error/on_recover notification.
@@ -214,9 +217,6 @@ fn (mut w Watcher) add_built(opts WatcherEntry, mut state WatcherEntryState) !st
 		}
 	}
 	w.mutex.lock()
-	if w.entries.len == 0 {
-		w.entries = map[string]WatcherEntryState{}
-	}
 	w.entries[name] = state
 	w.mutex.unlock()
 	w.rebuild_mutex.unlock()
@@ -272,11 +272,33 @@ pub fn (mut w Watcher) revision(name string) !string {
 }
 
 // last_error returns the most recent rebuild error of name, or an empty string.
+// It covers both a bundle failure and a failed output write; use write_error to
+// tell them apart.
 pub fn (mut w Watcher) last_error(name string) !string {
 	w.mutex.rlock()
 	defer { w.mutex.runlock() }
 	state := w.entries[name] or { return error('unknown watcher entry "${name}"') }
 	return state.last_error
+}
+
+// write_error returns the pending output write error of name, or an empty
+// string. A non-empty value means css() is ahead of the output file and the
+// write is being retried; a bundle failure leaves it empty.
+pub fn (mut w Watcher) write_error(name string) !string {
+	w.mutex.rlock()
+	defer { w.mutex.runlock() }
+	state := w.entries[name] or { return error('unknown watcher entry "${name}"') }
+	return state.write_error
+}
+
+// has_bundle reports whether name has a bundle that can be served. It is false
+// only until the first successful build (or a recovered last-good output); an
+// empty stylesheet is a bundle, so check has_bundle instead of css() == ''.
+pub fn (mut w Watcher) has_bundle(name string) !bool {
+	w.mutex.rlock()
+	defer { w.mutex.runlock() }
+	state := w.entries[name] or { return error('unknown watcher entry "${name}"') }
+	return state.revision != ''
 }
 
 // files returns the absolute paths that entry name tracks, in read order. A fix
@@ -286,6 +308,24 @@ pub fn (mut w Watcher) files(name string) ![]string {
 	defer { w.mutex.runlock() }
 	state := w.entries[name] or { return error('unknown watcher entry "${name}"') }
 	return state.files.map(it.path)
+}
+
+// entry returns the absolute path of the entrypoint of name. The watcher
+// resolves it once, so a later chdir does not change what it reads.
+pub fn (mut w Watcher) entry(name string) !string {
+	w.mutex.rlock()
+	defer { w.mutex.runlock() }
+	state := w.entries[name] or { return error('unknown watcher entry "${name}"') }
+	return state.entry
+}
+
+// output returns the absolute output path of name, or an empty string when the
+// entry has no output. It is resolved once, like entry().
+pub fn (mut w Watcher) output(name string) !string {
+	w.mutex.rlock()
+	defer { w.mutex.runlock() }
+	state := w.entries[name] or { return error('unknown watcher entry "${name}"') }
+	return state.output
 }
 
 // rebuild rebuilds one entrypoint now, whatever its file stamps say, and returns
@@ -471,56 +511,55 @@ fn (mut w Watcher) other_entry_files(name string) []string {
 	return files
 }
 
-fn build_initial_state(opts WatcherEntry) WatcherEntryState {
-	out := bundle_with_files(opts.entry, root: opts.root) or {
-		last_good := if opts.output != '' { os.read_file(opts.output) or { '' } } else { '' }
-		return WatcherEntryState{
-			entry:       opts.entry
-			root:        opts.root
-			output:      opts.output
-			css:         last_good
-			revision:    if last_good != '' { sha256.hexhash(last_good) } else { '' }
-			files:       refresh_stamps([file_stamp(opts.entry)], err)
-			last_error:  error_text(err)
-			write_error: ''
-			dirty:       false
-			retry_delay: 0
-			retry_at:    0
-		}
-	}
-	if opts.output != '' && output_conflicts(out.files, opts.output) {
-		return WatcherEntryState{
-			entry:       opts.entry
-			root:        opts.root
-			output:      opts.output
-			css:         out.css
-			revision:    sha256.hexhash(out.css)
-			files:       out.files.map(file_stamp(it))
-			last_error:  'output would overwrite a source file: ${opts.output}'
-			write_error: ''
-			dirty:       false
-			retry_delay: 0
-			retry_at:    0
-		}
-	}
-
+// entry_state builds one cache entry. Every constructor goes through it, so a
+// new field is added in one place instead of every recovery path.
+fn entry_state(entry string, root string, output string, css string, revision string, files []FileStamp, last_error string, write_error string, dirty bool, retry_delay time.Duration, retry_at i64) WatcherEntryState {
 	return WatcherEntryState{
-		entry:       opts.entry
-		root:        opts.root
-		output:      opts.output
-		css:         out.css
-		revision:    sha256.hexhash(out.css)
-		files:       out.files.map(file_stamp(it))
-		last_error:  ''
-		write_error: ''
-		dirty:       false
-		retry_delay: 0
-		retry_at:    0
+		entry:       entry
+		root:        root
+		output:      output
+		css:         css
+		revision:    revision
+		files:       files
+		last_error:  last_error
+		write_error: write_error
+		dirty:       dirty
+		retry_delay: retry_delay
+		retry_at:    retry_at
 	}
 }
 
+// canonical_entry resolves the paths a watcher stores, so a rebuild does not
+// depend on the process working directory. An empty path stays empty: it is a
+// configuration error, not a path relative to the current directory.
+fn canonical_entry(path string) string {
+	if path == '' {
+		return ''
+	}
+	return canonical_path(path)
+}
+
+fn build_initial_state(opts WatcherEntry) WatcherEntryState {
+	entry := canonical_entry(opts.entry)
+	root := canonical_entry(opts.root)
+	output := canonical_entry(opts.output)
+	out := bundle(entry, root: root) or {
+		last_good := if output != '' { os.read_file(output) or { '' } } else { '' }
+		return entry_state(entry, root, output, last_good, if last_good != '' {
+			sha256.hexhash(last_good)
+		} else {
+			''
+		}, refresh_stamps([file_stamp(entry)], err), error_text(err), '', false, 0, 0)
+	}
+	if output != '' && output_conflicts(out.files, output) {
+		return entry_state(entry, root, output, out.css, sha256.hexhash(out.css), out.files.map(file_stamp(it)), 'output would overwrite a source file: ${output}',
+			'', false, 0, 0)
+	}
+	return entry_state(entry, root, output, out.css, sha256.hexhash(out.css), out.files.map(file_stamp(it)), '', '', false, 0, 0)
+}
+
 fn (mut w Watcher) rebuild_entry(name string, snapshot WatcherEntryState) ErrorChange {
-	out := bundle_with_files(snapshot.entry, root: snapshot.root) or {
+	out := bundle(snapshot.entry, root: snapshot.root) or {
 		message := error_text(err)
 		previous := w.store_error(name, snapshot, message, refresh_stamps(snapshot.files, err))
 		return ErrorChange{
@@ -573,19 +612,8 @@ fn (mut w Watcher) rebuild_entry(name string, snapshot WatcherEntryState) ErrorC
 	if current := w.entries[name] {
 		if current.entry == snapshot.entry {
 			previous = current.last_error
-			w.entries[name] = WatcherEntryState{
-				entry:       snapshot.entry
-				root:        snapshot.root
-				output:      snapshot.output
-				css:         out.css
-				revision:    sha256.hexhash(out.css)
-				files:       out.files.map(file_stamp(it))
-				last_error:  write_error
-				write_error: write_error
-				dirty:       dirty
-				retry_delay: 0
-				retry_at:    0
-			}
+			w.entries[name] = entry_state(snapshot.entry, snapshot.root, snapshot.output, out.css, sha256.hexhash(out.css), out.files.map(file_stamp(it)), write_error,
+				write_error, dirty, 0, 0)
 		}
 	}
 	w.mutex.unlock()
@@ -602,19 +630,8 @@ fn (mut w Watcher) store_error(name string, snapshot WatcherEntryState, message 
 	if current := w.entries[name] {
 		if current.entry == snapshot.entry {
 			previous = current.last_error
-			w.entries[name] = WatcherEntryState{
-				entry:       snapshot.entry
-				root:        snapshot.root
-				output:      snapshot.output
-				css:         current.css
-				revision:    current.revision
-				files:       files
-				last_error:  message
-				write_error: current.write_error
-				dirty:       current.dirty
-				retry_delay: current.retry_delay
-				retry_at:    current.retry_at
-			}
+			w.entries[name] = entry_state(snapshot.entry, snapshot.root, snapshot.output, current.css, current.revision, files, message, current.write_error,
+				current.dirty, current.retry_delay, current.retry_at)
 		}
 	}
 	w.mutex.unlock()
@@ -652,19 +669,8 @@ fn (mut w Watcher) retry_write(name string, snapshot WatcherEntryState) ErrorCha
 			} else {
 				current.last_error
 			}
-			w.entries[name] = WatcherEntryState{
-				entry:       current.entry
-				root:        current.root
-				output:      current.output
-				css:         current.css
-				revision:    current.revision
-				files:       current.files
-				last_error:  next_last
-				write_error: write_error
-				dirty:       write_error != ''
-				retry_delay: delay
-				retry_at:    retry_at
-			}
+			w.entries[name] = entry_state(current.entry, current.root, current.output, current.css, current.revision, current.files, next_last, write_error,
+				write_error != '', delay, retry_at)
 		}
 	}
 	w.mutex.unlock()
@@ -749,19 +755,21 @@ fn file_stamp(path string) FileStamp {
 			path:  path
 			mtime: 0
 			size:  0
+			ctime: 0
 		}
 	}
 	return FileStamp{
 		path:  path
 		mtime: st.mtime
 		size:  st.size
+		ctime: st.ctime
 	}
 }
 
 fn stamps_changed(stamps []FileStamp) bool {
 	for stamp in stamps {
 		now := file_stamp(stamp.path)
-		if now.mtime != stamp.mtime || now.size != stamp.size {
+		if now.mtime != stamp.mtime || now.size != stamp.size || now.ctime != stamp.ctime {
 			return true
 		}
 	}

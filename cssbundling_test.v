@@ -24,7 +24,7 @@ fn test_fixtures() ! {
 
 		if expected.starts_with('/* error: ') {
 			expected_kind := expected.all_after('/* error: ').all_before('\n').trim_space()
-			css := bundle(entry) or {
+			out := bundle(entry) or {
 				if err is BundleError {
 					assert err.kind.label() == expected_kind, '${name}: expected ${expected_kind}, got ${err.kind.label()} (${err.msg()})'
 				} else {
@@ -32,17 +32,17 @@ fn test_fixtures() ! {
 				}
 				continue
 			}
-			assert false, '${name}: expected error ${expected_kind}, got bundle:\n${css}'
+			assert false, '${name}: expected error ${expected_kind}, got bundle:\n${out.css}'
 		} else {
-			css := bundle(entry)!
-			assert css == expected, '${name}: bundle mismatch\nexpected:\n${expected}\nactual:\n${css}'
+			out := bundle(entry)!
+			assert out.css == expected, '${name}: bundle mismatch\nexpected:\n${expected}\nactual:\n${out.css}'
 		}
 	}
 }
 
 fn test_bundle_error_carries_the_files_read_before_it() ! {
 	root := os.join_path(os.dir(@FILE), 'tests', 'sad-cycle')
-	bundle_with_files(os.join_path(root, 'in.css'), root: root) or {
+	bundle(os.join_path(root, 'in.css'), root: root) or {
 		if err is BundleError {
 			assert err.kind == .cycle
 			assert err.files.len == 3
@@ -105,7 +105,7 @@ fn test_bundle_many_preserves_order() ! {
 	os.write_file(a, '.a {}\n')!
 	os.write_file(b, '.b {}\n')!
 	css := bundle_many([a, b], root: dir)!
-	assert css == ['.a {}\n', '.b {}\n']
+	assert css.map(it.css) == ['.a {}\n', '.b {}\n']
 }
 
 fn test_bundle_jobs_builds_every_output_without_writing() ! {
@@ -131,6 +131,8 @@ fn test_bundle_jobs_builds_every_output_without_writing() ! {
 	assert outputs.len == 2
 	assert outputs[0].path == out_a
 	assert outputs[0].content == '.a {}\n'
+	assert outputs[0].entry == os.real_path(a)
+	assert outputs[0].files == [os.real_path(a)]
 	assert outputs[1].path == out_b
 	assert outputs[1].content == '.b {}\n'
 	assert !os.exists(out_a)
@@ -211,6 +213,30 @@ fn test_unescape_css() {
 	assert unescape_css(r'\41 .css') == 'A.css'
 	assert unescape_css(r'a\\b.css') == r'a\b.css'
 	assert unescape_css('a\\\nb.css') == 'ab.css'
+	assert unescape_css(r'\0.css') == '\uFFFD.css'
+	assert unescape_css(r'\D800.css') == '\uFFFD.css'
+}
+
+fn test_unreadable_source_is_a_bundle_error_with_its_path() ! {
+	dir := os.join_path(os.temp_dir(), 'cssbundling_unreadable_${os.getpid()}_${time.now().unix_nano()}')
+	os.mkdir_all(dir)!
+	defer { os.rmdir_all(dir) or {} }
+	mut ctx := BundleContext{
+		root:  dir
+		entry: dir
+	}
+	// A directory exists but cannot be read as a stylesheet, which is exactly
+	// the unreadable case: it must be a BundleError and stay in ctx.files.
+	ctx.bundle_file(dir, false) or {
+		if err is BundleError {
+			assert err.kind == .unreadable, 'reading a directory must be unreadable, got ${err.kind}'
+			assert err.file == dir
+			assert dir in ctx.files, 'an unreadable source must stay tracked for recovery'
+			return
+		}
+		assert false, 'unexpected error type: ${err.msg()}'
+	}
+	assert false, 'reading a directory must fail'
 }
 
 fn test_bundle_error_describe_includes_location() {
@@ -247,6 +273,7 @@ fn test_bundle_error_carries_the_line_of_an_import_resolution_failure() ! {
 fn test_bundle_error_code_is_never_zero() {
 	kinds := [
 		BundleErrorKind.missing_file,
+		.unreadable,
 		.cycle,
 		.path_outside_root,
 		.remote_url,

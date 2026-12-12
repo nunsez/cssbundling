@@ -7,11 +7,46 @@ enum BlockKind {
 	at_rule
 }
 
+// LineIndex maps a byte offset to a one-based line number in O(log n). A
+// stylesheet is scanned once per file, so a precomputed index keeps a sheet
+// with many imports from becoming quadratic in its length.
+struct LineIndex {
+	starts []int
+}
+
+fn new_line_index(text string) LineIndex {
+	mut starts := []int{cap: 16}
+	starts << 0
+	for i, c in text {
+		if c == `\n` {
+			starts << i + 1
+		}
+	}
+	return LineIndex{
+		starts: starts
+	}
+}
+
+fn (li LineIndex) line(index int) int {
+	mut lo := 0
+	mut hi := li.starts.len - 1
+	for lo < hi {
+		mid := (lo + hi + 1) / 2
+		if li.starts[mid] <= index {
+			lo = mid
+		} else {
+			hi = mid - 1
+		}
+	}
+	return lo + 1
+}
+
 // scan_file copies a stylesheet and replaces top-level @import at-rules with
 // recursively bundled sheets.
 fn scan_file(source string, file_path string, is_entry bool, mut ctx BundleContext) !string {
 	text := strip_bom(source)
 	eol := detect_eol(text)
+	lines := new_line_index(text)
 	last_content := last_content_index(text)
 	mut out := []u8{cap: text.len}
 	mut i := 0
@@ -25,20 +60,20 @@ fn scan_file(source string, file_path string, is_entry bool, mut ctx BundleConte
 
 		if c == `/` && i + 1 < text.len && text[i + 1] == `*` {
 			end := skip_comment(text, i) or {
-				return syntax_error(file_path, text, i, err.msg())
+				return syntax_error(lines, file_path, i, err.msg())
 			}
 			out << text[i..end].bytes()
 			i = end
 			continue
 		}
 		if c == `"` || c == `'` {
-			end := skip_string(text, i) or { return syntax_error(file_path, text, i, err.msg()) }
+			end := skip_string(text, i) or { return syntax_error(lines, file_path, i, err.msg()) }
 			out << text[i..end].bytes()
 			i = end
 			continue
 		}
 		if (c == `u` || c == `U`) && starts_url_function(text, i) {
-			end := skip_url_group(text, i) or { return syntax_error(file_path, text, i, err.msg()) }
+			end := skip_url_group(text, i) or { return syntax_error(lines, file_path, i, err.msg()) }
 			out << text[i..end].bytes()
 			i = end
 			continue
@@ -61,7 +96,7 @@ fn scan_file(source string, file_path string, is_entry bool, mut ctx BundleConte
 						kind:    .invalid_position
 						message: message
 						file:    file_path
-						line:    line_at(text, i)
+						line:    lines.line(i)
 					}
 				}
 				if seen_rule {
@@ -69,17 +104,17 @@ fn scan_file(source string, file_path string, is_entry bool, mut ctx BundleConte
 						kind:    .invalid_position
 						message: '@import after another rule'
 						file:    file_path
-						line:    line_at(text, i)
+						line:    lines.line(i)
 					}
 				}
-				prelude := parse_import_prelude(text, name_end, file_path, i) or {
+				prelude := parse_import_prelude(text, name_end, file_path, i, lines) or {
 					if err is BundleError {
 						return err
 					}
-					return syntax_error(file_path, text, i, err.msg())
+					return syntax_error(lines, file_path, i, err.msg())
 				}
 				trim_indent(mut out)
-				content := ctx.import_file(prelude.url, file_path, line_at(text, i))!
+				content := ctx.import_file(prelude.url, file_path, lines.line(i))!
 				out << wrap_import(content, prelude, eol).bytes()
 				next := skip_after_import(text, prelude.end)
 				if (prelude.anonymous_layer || prelude.layer != none) && next <= last_content {
@@ -95,7 +130,7 @@ fn scan_file(source string, file_path string, is_entry bool, mut ctx BundleConte
 						kind:    .invalid_position
 						message: '@charset inside a block'
 						file:    file_path
-						line:    line_at(text, i)
+						line:    lines.line(i)
 					}
 				}
 				if !is_entry {
@@ -103,7 +138,7 @@ fn scan_file(source string, file_path string, is_entry bool, mut ctx BundleConte
 						kind:    .unsupported_construct
 						message: '@charset inside an imported sheet'
 						file:    file_path
-						line:    line_at(text, i)
+						line:    lines.line(i)
 					}
 				}
 				if out.len > 0 {
@@ -111,7 +146,7 @@ fn scan_file(source string, file_path string, is_entry bool, mut ctx BundleConte
 						kind:    .invalid_position
 						message: '@charset must be the first rule of the entry'
 						file:    file_path
-						line:    line_at(text, i)
+						line:    lines.line(i)
 					}
 				}
 			}
@@ -277,16 +312,6 @@ fn detect_eol(text string) string {
 		return '\r\n'
 	}
 	return '\n'
-}
-
-fn line_at(text string, index int) int {
-	mut line := 1
-	for i in 0 .. index {
-		if text[i] == `\n` {
-			line++
-		}
-	}
-	return line
 }
 
 fn skip_comment(text string, start int) !int {

@@ -45,6 +45,24 @@ fn test_watcher_revalidates_mtime_and_size() ! {
 	w.stop()
 }
 
+fn test_watcher_revalidates_a_replaced_file_with_the_same_stamp() ! {
+	dir := new_temp_case()!
+	defer { os.rmdir_all(dir) or {} }
+	path := os.join_path(dir, 'a.css')
+	os.write_file(path, '.a {}\n')!
+	current := file_stamp(path)
+	// ctime is part of the revalidation key: a metadata-only change (a chmod
+	// fix on an unreadable source) must invalidate the stamp even when mtime and
+	// size are unchanged.
+	metadata_only := FileStamp{
+		path:  path
+		mtime: current.mtime
+		size:  current.size
+		ctime: current.ctime - 1
+	}
+	assert stamps_changed([metadata_only]), 'ctime must be part of the revalidation key'
+}
+
 fn test_watcher_picks_up_changes() ! {
 	dir := new_temp_case()!
 	defer { os.rmdir_all(dir) or {} }
@@ -769,6 +787,8 @@ fn test_watcher_keeps_a_pending_write_after_a_bundle_error() ! {
 	w.revalidate()
 	write_error := w.last_error('app')!
 	assert write_error != ''
+	stored_write_error := w.write_error('app')!
+	assert stored_write_error == write_error, 'a failed write must be visible as a write error'
 	css_after_write_error := w.css('app')!
 	assert css_after_write_error == '.a { color: blue; }\n'
 
@@ -778,6 +798,8 @@ fn test_watcher_keeps_a_pending_write_after_a_bundle_error() ! {
 	w.revalidate()
 	bundle_error := w.last_error('app')!
 	assert bundle_error.contains('nope.css')
+	pending_write_error := w.write_error('app')!
+	assert pending_write_error != '', 'a bundle error must not drop the pending write error'
 
 	// Repair the filesystem only; the pending write must still be retried.
 	os.rm(sub)!
@@ -786,6 +808,70 @@ fn test_watcher_keeps_a_pending_write_after_a_bundle_error() ! {
 	assert os.read_file(out)! == '.a { color: blue; }\n', 'the pending write must survive a bundle error'
 	kept_error := w.last_error('app')!
 	assert kept_error.contains('nope.css'), 'a successful write retry must not clear a bundle error'
+	cleared_write_error := w.write_error('app')!
+	assert cleared_write_error == '', 'a successful write retry must clear the write error'
+}
+
+fn test_watcher_has_bundle_distinguishes_unbuilt_from_empty() ! {
+	dir := new_temp_case()!
+	defer { os.rmdir_all(dir) or {} }
+	empty := os.join_path(dir, 'empty.css')
+	os.write_file(empty, '')!
+	mut w := new_watcher(WatcherOptions{
+		entries: [
+			WatcherEntry{
+				name:  'empty'
+				entry: empty
+			},
+		]
+	})!
+	defer { w.stop() }
+	has_empty := w.has_bundle('empty')!
+	assert has_empty, 'an empty stylesheet is a bundle'
+	empty_css := w.css('empty')!
+	assert empty_css == ''
+	empty_error := w.last_error('empty')!
+	assert empty_error == ''
+
+	broken := os.join_path(dir, 'broken.css')
+	os.write_file(broken, '@import "nope.css";\n')!
+	w.add(WatcherEntry{
+		name:  'broken'
+		entry: broken
+	})!
+	has_broken := w.has_bundle('broken')!
+	assert !has_broken, 'a broken first build must not look built'
+	broken_css := w.css('broken')!
+	assert broken_css == ''
+	broken_error := w.last_error('broken')!
+	assert broken_error != ''
+}
+
+fn test_watcher_resolves_entry_and_output_paths() ! {
+	dir := new_temp_case()!
+	defer { os.rmdir_all(dir) or {} }
+	entry := os.join_path(dir, 'in.css')
+	os.write_file(entry, '.a {}\n')!
+	// A path with .. resolves lexically, so the watcher must not depend on the
+	// process working directory or on sub/ existing.
+	aliased := os.join_path(dir, 'sub', '..', 'in.css')
+	out := os.join_path(dir, 'out', '..', 'out.css')
+	mut w := new_watcher(WatcherOptions{
+		entries: [
+			WatcherEntry{
+				name:   'app'
+				entry:  aliased
+				output: out
+			},
+		]
+	})!
+	defer { w.stop() }
+	stored_entry := w.entry('app')!
+	stored_output := w.output('app')!
+	assert stored_entry == os.real_path(entry)
+	expected_output := os.join_path(os.real_path(dir), 'out.css')
+	assert stored_output == expected_output
+	assert os.is_file(expected_output), 'the output must be written at the resolved path'
 }
 
 fn test_watcher_add_validates_a_failed_entry_against_existing_sources() ! {

@@ -54,17 +54,20 @@ link to it rather than copying it here. The commit, test and API rules in
 - **`BundleError` is the error type of a bundle failure.** It carries `kind`,
   `message`, `file`, `line`, `chain` and `files`. Classify with `kind`, render
   with `describe()`. `msg()` and `code()` exist for `IError`; `msg()` must keep
-  appending the location, and `code()` is never a classification channel. A
-  configuration or IO failure is a plain `IError` without a `kind`; it never
-  describes a problem in the CSS.
+  appending the location, and `code()` is never a classification channel. An
+  **output** write or configuration failure is a plain `IError` without a
+  `kind`; it never describes a problem in the CSS. A source that exists but
+  cannot be read is `unreadable`, a `BundleError`, so its path stays in `files`.
 - **`BundleError.files` is what keeps the watcher alive.** It lists every source
-  read before the failure, so a fix in any of them triggers a rebuild. Dropping a
-  file from that list turns recovery into "restart the watcher".
+  read before the failure (including the one that failed to read), so a fix in
+  any of them triggers a rebuild. Dropping a file from that list turns recovery
+  into "restart the watcher".
 - **Two channels, never merged.** `!` means the bundler could not produce a
-  sheet; absence is a value — `Watcher.css()` returns an empty string before the
+  sheet; absence is a value — `Watcher.has_bundle(name)` is false before the
   first successful build, `last_error()` returns an empty string when healthy.
-  Folding one into the other is a regression: it turns a broken build into an
-  empty stylesheet served with 200.
+  `css()` alone cannot distinguish "not built" from an empty stylesheet, so
+  `css() == ''` is not the absence check. Folding one into the other is a
+  regression: it turns a broken build into an empty stylesheet served with 200.
 - **Last good bundle wins.** A failed rebuild records the error, keeps the
   previous bundle and keeps watching. A broken initial build does not abort
   construction: an existing output file becomes the last good CSS. Never clear
@@ -117,7 +120,7 @@ comments render. Details and the full flow list: `CONTRIBUTING.md` and
   that returns an error; only tests may `assert`.
 - **V has no `!?T`.** A return type is either an option or a result. When an
   operation can both fail and legitimately return nothing, the absence travels
-  inside the result, as `Watcher.css()` returning an empty string does.
+  inside the result, as `Watcher.has_bundle()` reporting false does.
 - **`@[params]` structs are the options pattern.** `BundleOptions` and
   `WatcherOptions` are passed by name; adding a field with a zero-value meaning
   is compatible, changing the meaning of an existing field is not.
