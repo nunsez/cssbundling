@@ -97,15 +97,15 @@ mut:
 // watcher. Tests and short-lived tools use it; servers use start_watcher.
 pub fn new_watcher(opts WatcherOptions) !&Watcher {
 	validate_watcher_entries(opts.entries)!
-	validate_watcher_sources(opts.entries)!
+	mut states := validate_watcher_sources(opts.entries)!
 	mut w := &Watcher{
 		interval:   if opts.interval > 0 { opts.interval } else { 250 * time.millisecond }
 		entries:    map[string]WatcherEntryState{}
 		on_error:   opts.on_error
 		on_recover: opts.on_recover
 	}
-	for entry in opts.entries {
-		w.add(entry)!
+	for i, entry in opts.entries {
+		w.add_built(entry, mut states[i])!
 	}
 	return w
 }
@@ -124,6 +124,13 @@ pub fn start_watcher(opts WatcherOptions) !&Watcher {
 // output that is another entry or another entry's source/import target) is an
 // error.
 pub fn (mut w Watcher) add(opts WatcherEntry) !string {
+	return w.add_built(opts, mut build_initial_state(opts))
+}
+
+// add_built stores an entry whose initial build already ran. new_watcher passes
+// the states produced by validate_watcher_sources(), so every entrypoint is
+// bundled once instead of twice.
+fn (mut w Watcher) add_built(opts WatcherEntry, mut state WatcherEntryState) !string {
 	if opts.entry == '' {
 		return error('cssbundling: watcher entry path is empty')
 	}
@@ -161,7 +168,6 @@ pub fn (mut w Watcher) add(opts WatcherEntry) !string {
 	}
 	w.mutex.unlock()
 
-	mut state := build_initial_state(opts)
 	if state.last_error == '' && state.output != '' {
 		if w.output_conflicts_with_others(name, state.output) {
 			w.rebuild_mutex.unlock()
@@ -326,38 +332,32 @@ fn validate_watcher_entries(entries []WatcherEntry) ! {
 	}
 }
 
-fn validate_watcher_sources(entries []WatcherEntry) ! {
-	mut outs := []BundleOutput{cap: entries.len}
-	mut valid := []bool{cap: entries.len}
-	mut error_files := []string{}
+// validate_watcher_sources builds every entrypoint once and checks the output
+// set against the sources of every other entry. It returns the built states, so
+// new_watcher does not bundle the same tree a second time.
+fn validate_watcher_sources(entries []WatcherEntry) ![]WatcherEntryState {
+	mut states := []WatcherEntryState{cap: entries.len}
 	for entry in entries {
-		out := bundle_with_files(entry.entry, root: entry.root) or {
-			outs << BundleOutput{}
-			valid << false
-			if err is BundleError && err.file != '' {
-				error_files << err.file
-			}
-			continue
-		}
-		outs << out
-		valid << true
+		states << build_initial_state(entry)
 	}
 	for i, entry in entries {
-		if entry.output == '' || !valid[i] {
+		if entry.output == '' {
 			continue
 		}
-		for j, out in outs {
-			if i == j || !valid[j] {
+		for j, state in states {
+			if i == j {
 				continue
 			}
-			if output_conflicts(out.files, entry.output) {
-				return error('cssbundling: watcher output "${entry.output}" would overwrite a source file of another entry')
+			files := state.files.map(it.path)
+			if output_conflicts(files, entry.output) {
+				if state.last_error == '' {
+					return error('cssbundling: watcher output "${entry.output}" would overwrite a source file of another entry')
+				}
+				return error('cssbundling: watcher output "${entry.output}" would be imported by an entry')
 			}
 		}
-		if output_conflicts(error_files, entry.output) {
-			return error('cssbundling: watcher output "${entry.output}" would be imported by an entry')
-		}
 	}
+	return states
 }
 
 fn (mut w Watcher) output_conflicts_with_others(name string, output string) bool {
