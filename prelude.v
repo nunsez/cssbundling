@@ -158,6 +158,10 @@ fn (mut c Cursor) read_paren_group() !string {
 	c.i++
 	for c.i < c.text.len {
 		ch := c.text[c.i]
+		if ch == `\\` {
+			c.i += 2
+			continue
+		}
 		if ch == `"` || ch == `'` {
 			c.i = skip_string(c.text, c.i)!
 			continue
