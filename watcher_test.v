@@ -738,3 +738,52 @@ fn test_watcher_removes_an_entry() ! {
 	assert os.read_file(out)! == '.a { color: red; }\n', 'a removed entry must not be rebuilt'
 	w.stop()
 }
+
+fn test_watcher_keeps_a_pending_write_after_a_bundle_error() ! {
+	dir := new_temp_case()!
+	defer { os.rmdir_all(dir) or {} }
+	src := os.join_path(dir, 'a.css')
+	os.write_file(src, '.a { color: red; }\n')!
+	entry := os.join_path(dir, 'in.css')
+	os.write_file(entry, '@import "a.css";\n')!
+	sub := os.join_path(dir, 'sub')
+	out := os.join_path(sub, 'out.css')
+	mut w := new_watcher(WatcherOptions{
+		entries: [
+			WatcherEntry{
+				name:   'app'
+				entry:  entry
+				root:   dir
+				output: out
+			},
+		]
+	})!
+	defer { w.stop() }
+
+	// Block the output directory, then rebuild: the bundle is cached, the write
+	// fails and is scheduled for a retry.
+	os.rmdir_all(sub)!
+	os.write_file(sub, 'blocked')!
+	os.write_file(src, '.a { color: blue; }\n')!
+	touch_forward(src)!
+	w.revalidate()
+	write_error := w.last_error('app')!
+	assert write_error != ''
+	css_after_write_error := w.css('app')!
+	assert css_after_write_error == '.a { color: blue; }\n'
+
+	// A later bundle error must not drop the pending write.
+	os.write_file(src, '@import "nope.css";\n/* pad */\n')!
+	touch_forward(src)!
+	w.revalidate()
+	bundle_error := w.last_error('app')!
+	assert bundle_error.contains('nope.css')
+
+	// Repair the filesystem only; the pending write must still be retried.
+	os.rm(sub)!
+	os.mkdir_all(sub)!
+	w.revalidate()
+	assert os.read_file(out)! == '.a { color: blue; }\n', 'the pending write must survive a bundle error'
+	kept_error := w.last_error('app')!
+	assert kept_error.contains('nope.css'), 'a successful write retry must not clear a bundle error'
+}

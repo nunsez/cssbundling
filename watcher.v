@@ -72,6 +72,7 @@ struct WatcherEntryState {
 	files    []FileStamp
 mut:
 	last_error  string
+	write_error string
 	dirty       bool
 	retry_delay time.Duration
 	retry_at    i64
@@ -461,6 +462,7 @@ fn build_initial_state(opts WatcherEntry) WatcherEntryState {
 			revision:    if last_good != '' { sha256.hexhash(last_good) } else { '' }
 			files:       refresh_stamps([file_stamp(opts.entry)], err)
 			last_error:  error_text(err)
+			write_error: ''
 			dirty:       false
 			retry_delay: 0
 			retry_at:    0
@@ -475,6 +477,7 @@ fn build_initial_state(opts WatcherEntry) WatcherEntryState {
 			revision:    sha256.hexhash(out.css)
 			files:       out.files.map(file_stamp(it))
 			last_error:  'output would overwrite a source file: ${opts.output}'
+			write_error: ''
 			dirty:       false
 			retry_delay: 0
 			retry_at:    0
@@ -489,6 +492,7 @@ fn build_initial_state(opts WatcherEntry) WatcherEntryState {
 		revision:    sha256.hexhash(out.css)
 		files:       out.files.map(file_stamp(it))
 		last_error:  ''
+		write_error: ''
 		dirty:       false
 		retry_delay: 0
 		retry_at:    0
@@ -559,6 +563,7 @@ fn (mut w Watcher) rebuild_entry(name string, snapshot WatcherEntryState) ErrorC
 				revision:    sha256.hexhash(out.css)
 				files:       out.files.map(file_stamp(it))
 				last_error:  write_error
+				write_error: write_error
 				dirty:       dirty
 				retry_delay: 0
 				retry_at:    0
@@ -587,9 +592,10 @@ fn (mut w Watcher) store_error(name string, snapshot WatcherEntryState, message 
 				revision:    current.revision
 				files:       files
 				last_error:  message
-				dirty:       false
-				retry_delay: 0
-				retry_at:    0
+				write_error: current.write_error
+				dirty:       current.dirty
+				retry_delay: current.retry_delay
+				retry_at:    current.retry_at
 			}
 		}
 	}
@@ -616,10 +622,18 @@ fn (mut w Watcher) retry_write(name string, snapshot WatcherEntryState) ErrorCha
 	}
 
 	mut previous := ''
+	mut next_last := write_error
 	w.mutex.lock()
 	if current := w.entries[name] {
 		if current.entry == snapshot.entry {
 			previous = current.last_error
+			// A write retry clears only a write error. A bundle error stays
+			// until the bundle itself recovers.
+			next_last = if current.last_error == current.write_error {
+				write_error
+			} else {
+				current.last_error
+			}
 			w.entries[name] = WatcherEntryState{
 				entry:       current.entry
 				root:        current.root
@@ -627,7 +641,8 @@ fn (mut w Watcher) retry_write(name string, snapshot WatcherEntryState) ErrorCha
 				css:         current.css
 				revision:    current.revision
 				files:       current.files
-				last_error:  write_error
+				last_error:  next_last
+				write_error: write_error
 				dirty:       write_error != ''
 				retry_delay: delay
 				retry_at:    retry_at
@@ -638,7 +653,7 @@ fn (mut w Watcher) retry_write(name string, snapshot WatcherEntryState) ErrorCha
 	return ErrorChange{
 		name:     name
 		previous: previous
-		current:  write_error
+		current:  next_last
 	}
 }
 
