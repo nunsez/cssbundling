@@ -79,12 +79,70 @@ mut:
 	retry_at    i64
 }
 
+// EntryView is one entrypoint as the conflict check sees it: its paths and the
+// sources it reads, plus whether its last build succeeded, which tells an
+// existing source apart from an import target that does not exist yet.
+struct EntryView {
+	name    string
+	entry   string
+	output  string
+	sources []string
+	healthy bool
+}
+
+// entry_conflict returns the first configuration conflict of candidate with the
+// entries in set, or an empty string. candidate_index is the index of candidate
+// in set, or -1 when it is not part of it. A self-conflict (an output equal to
+// the candidate's own entry) is checked here; a self-source conflict is the
+// caller's, because it is a build result, not a configuration conflict.
+fn entry_conflict(set []EntryView, candidate EntryView, candidate_index int) string {
+	if candidate.entry == '' {
+		return 'watcher entry path is empty'
+	}
+	if candidate.output != '' && same_path(candidate.entry, candidate.output) {
+		return 'watcher output must differ from entry "${candidate.entry}"'
+	}
+	for j, other in set {
+		if j == candidate_index {
+			continue
+		}
+		if other.name == candidate.name {
+			return 'watcher entry "${candidate.name}" already exists'
+		}
+		if candidate.output != '' && other.output != '' && same_path(other.output, candidate.output) {
+			return 'watcher output "${candidate.output}" is already used by "${other.name}"'
+		}
+		if candidate.output != '' && same_path(other.entry, candidate.output) {
+			return 'watcher output "${candidate.output}" would overwrite entry "${other.name}"'
+		}
+		if other.output != '' && same_path(candidate.entry, other.output) {
+			return 'watcher entry "${candidate.name}" would be overwritten by output of "${other.name}"'
+		}
+		if candidate.output != '' {
+			for source in other.sources {
+				if same_path(source, candidate.output) {
+					if other.healthy {
+						return 'watcher output "${candidate.output}" would overwrite a source file of another entry'
+					}
+					return 'watcher output "${candidate.output}" would be imported by an entry'
+				}
+			}
+		}
+		if other.output != '' {
+			for source in candidate.sources {
+				if same_path(source, other.output) {
+					return 'watcher entry "${candidate.name}" reads another entry output'
+				}
+			}
+		}
+	}
+	return ''
+}
+
 // Watcher keeps the last good bundle of every entrypoint in memory and
 // rebuilds it from one background watcher when a source file changes.
 pub struct Watcher {
 pub:
-	// interval is the poll period, copied from WatcherOptions. Treat it as
-	// read-only after start(): changing it while the loop runs is a data race.
 	interval time.Duration
 mut:
 	mutex         sync.RwMutex
@@ -135,61 +193,31 @@ pub fn (mut w Watcher) add(opts WatcherEntry) !string {
 // the states produced by validate_watcher_sources(), so every entrypoint is
 // bundled once instead of twice.
 fn (mut w Watcher) add_built(opts WatcherEntry, mut state WatcherEntryState) !string {
-	if opts.entry == '' {
-		return error('watcher entry path is empty')
-	}
-	if opts.output != '' && same_path(opts.entry, opts.output) {
-		return error('watcher output must differ from entry "${opts.entry}"')
-	}
 	name := watcher_name(opts)
-
 	w.rebuild_mutex.lock()
+	candidate := EntryView{
+		name:    name
+		entry:   opts.entry
+		output:  state.output
+		sources: state.files.map(it.path)
+		healthy: state.last_error == ''
+	}
+	message := entry_conflict(w.entry_views(''), candidate, -1)
+	if message != '' {
+		w.rebuild_mutex.unlock()
+		return error(message)
+	}
+	if state.output != '' && state.last_error == '' {
+		write_atomic(state.output, state.css) or {
+			state.last_error = error_text(err)
+			state.write_error = state.last_error
+			state.dirty = true
+		}
+	}
 	w.mutex.lock()
 	if w.entries.len == 0 {
 		w.entries = map[string]WatcherEntryState{}
 	}
-	if name in w.entries {
-		w.mutex.unlock()
-		w.rebuild_mutex.unlock()
-		return error('watcher entry "${name}" already exists')
-	}
-	for other_name, other in w.entries {
-		if opts.output != '' && other.output != '' && same_path(other.output, opts.output) {
-			w.mutex.unlock()
-			w.rebuild_mutex.unlock()
-			return error('watcher output "${opts.output}" is already used by "${other_name}"')
-		}
-		if opts.output != '' && same_path(other.entry, opts.output) {
-			w.mutex.unlock()
-			w.rebuild_mutex.unlock()
-			return error('watcher output "${opts.output}" would overwrite entry "${other_name}"')
-		}
-		if other.output != '' && same_path(opts.entry, other.output) {
-			w.mutex.unlock()
-			w.rebuild_mutex.unlock()
-			return error('watcher entry "${name}" would be overwritten by output of "${other_name}"')
-		}
-	}
-	w.mutex.unlock()
-
-	if state.output != '' {
-		if w.output_conflicts_with_others(name, state.output) {
-			w.rebuild_mutex.unlock()
-			return error('watcher output "${state.output}" would overwrite a source file of another entry')
-		}
-		if w.sources_conflict_with_outputs(name, state.files.map(it.path)) {
-			w.rebuild_mutex.unlock()
-			return error('watcher entry "${name}" reads another entry output')
-		}
-		if state.last_error == '' {
-			write_atomic(state.output, state.css) or {
-				state.last_error = error_text(err)
-				state.write_error = state.last_error
-				state.dirty = true
-			}
-		}
-	}
-	w.mutex.lock()
 	w.entries[name] = state
 	w.mutex.unlock()
 	w.rebuild_mutex.unlock()
@@ -348,34 +376,28 @@ fn watcher_name(opts WatcherEntry) string {
 }
 
 fn validate_watcher_entries(entries []WatcherEntry) ! {
-	mut names := []string{cap: entries.len}
-	for i, entry in entries {
-		if entry.entry == '' {
-			return error('watcher entry path is empty')
-		}
-		name := watcher_name(entry)
-		if name in names {
-			return error('watcher entry "${name}" already exists')
-		}
-		names << name
-		if entry.output != '' && same_path(entry.entry, entry.output) {
-			return error('watcher output must differ from entry "${entry.entry}"')
-		}
-		if entry.output == '' {
-			continue
-		}
-		for j, other in entries {
-			if i == j {
-				continue
-			}
-			if other.output != '' && same_path(other.output, entry.output) {
-				return error('watcher output "${entry.output}" is already used by "${watcher_name(other)}"')
-			}
-			if same_path(other.entry, entry.output) {
-				return error('watcher output "${entry.output}" would overwrite entry "${watcher_name(other)}"')
-			}
+	views := watcher_entry_views(entries)
+	for i, view in views {
+		message := entry_conflict(views, view, i)
+		if message != '' {
+			return error(message)
 		}
 	}
+}
+
+// watcher_entry_views turns the configured entries into conflict views before
+// any of them is built, so the views carry no sources yet.
+fn watcher_entry_views(entries []WatcherEntry) []EntryView {
+	mut views := []EntryView{cap: entries.len}
+	for entry in entries {
+		views << EntryView{
+			name:    watcher_name(entry)
+			entry:   entry.entry
+			output:  entry.output
+			healthy: true
+		}
+	}
+	return views
 }
 
 // validate_watcher_sources builds every entrypoint once and checks the output
@@ -386,43 +408,52 @@ fn validate_watcher_sources(entries []WatcherEntry) ![]WatcherEntryState {
 	for entry in entries {
 		states << build_initial_state(entry)
 	}
-	for i, entry in entries {
-		if entry.output == '' {
-			continue
-		}
-		for j, state in states {
-			if i == j {
-				continue
-			}
-			files := state.files.map(it.path)
-			if output_conflicts(files, entry.output) {
-				if state.last_error == '' {
-					return error('watcher output "${entry.output}" would overwrite a source file of another entry')
-				}
-				return error('watcher output "${entry.output}" would be imported by an entry')
-			}
+	views := watcher_state_views(entries, states)
+	for i, view in views {
+		message := entry_conflict(views, view, i)
+		if message != '' {
+			return error(message)
 		}
 	}
 	return states
 }
 
-fn (mut w Watcher) output_conflicts_with_others(name string, output string) bool {
-	w.mutex.rlock()
-	defer { w.mutex.runlock() }
-	for other_name, other in w.entries {
-		if other_name == name {
-			continue
-		}
-		if same_path(other.entry, output) {
-			return true
-		}
-		for file in other.files {
-			if same_path(file.path, output) {
-				return true
-			}
+// watcher_state_views turns the built states into conflict views. healthy marks
+// an entry whose build succeeded, so its sources are existing files rather than
+// import targets that do not exist yet.
+fn watcher_state_views(entries []WatcherEntry, states []WatcherEntryState) []EntryView {
+	mut views := []EntryView{cap: entries.len}
+	for i, entry in entries {
+		state := states[i]
+		views << EntryView{
+			name:    watcher_name(entry)
+			entry:   state.entry
+			output:  state.output
+			sources: state.files.map(it.path)
+			healthy: state.last_error == ''
 		}
 	}
-	return false
+	return views
+}
+
+// entry_views returns the current entries as conflict views, skipping exclude.
+fn (mut w Watcher) entry_views(exclude string) []EntryView {
+	w.mutex.rlock()
+	defer { w.mutex.runlock() }
+	mut views := []EntryView{cap: w.entries.len}
+	for name, state in w.entries {
+		if name == exclude {
+			continue
+		}
+		views << EntryView{
+			name:    name
+			entry:   state.entry
+			output:  state.output
+			sources: state.files.map(it.path)
+			healthy: state.last_error == ''
+		}
+	}
+	return views
 }
 
 fn (mut w Watcher) other_entry_files(name string) []string {
@@ -439,22 +470,6 @@ fn (mut w Watcher) other_entry_files(name string) []string {
 		}
 	}
 	return files
-}
-
-fn (mut w Watcher) sources_conflict_with_outputs(name string, files []string) bool {
-	w.mutex.rlock()
-	defer { w.mutex.runlock() }
-	for other_name, other in w.entries {
-		if other_name == name || other.output == '' {
-			continue
-		}
-		for file in files {
-			if same_path(file, other.output) {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 fn build_initial_state(opts WatcherEntry) WatcherEntryState {
@@ -524,22 +539,20 @@ fn (mut w Watcher) rebuild_entry(name string, snapshot WatcherEntryState) ErrorC
 			current:  message
 		}
 	}
-	if snapshot.output != '' && w.output_conflicts_with_others(name, snapshot.output) {
-		message := 'output would overwrite a source file of another entry: ${snapshot.output}'
+	candidate := EntryView{
+		name:    name
+		entry:   snapshot.entry
+		output:  snapshot.output
+		sources: out.files
+		healthy: true
+	}
+	message := entry_conflict(w.entry_views(name), candidate, -1)
+	if message != '' {
 		mut stamps := out.files.map(file_stamp(it))
 		for file in w.other_entry_files(name) {
 			stamps << file_stamp(file)
 		}
 		previous := w.store_error(name, snapshot, message, stamps)
-		return ErrorChange{
-			name:     name
-			previous: previous
-			current:  message
-		}
-	}
-	if w.sources_conflict_with_outputs(name, out.files) {
-		message := 'entry reads another entry output'
-		previous := w.store_error(name, snapshot, message, out.files.map(file_stamp(it)))
 		return ErrorChange{
 			name:     name
 			previous: previous
