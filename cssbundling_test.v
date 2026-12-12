@@ -227,3 +227,18 @@ fn test_bundle_error_describe_includes_location() {
 	}
 	assert unlocated.describe() == 'bad'
 }
+
+fn test_bundle_error_carries_the_line_of_an_import_resolution_failure() ! {
+	root := os.join_path(os.dir(@FILE), 'tests')
+	for name in ['sad-remote-url', 'sad-path-traversal', 'sad-missing-file', 'sad-cycle'] {
+		dir := os.join_path(root, name)
+		bundle(os.join_path(dir, 'in.css'), root: dir) or {
+			if err is BundleError {
+				assert err.line > 0, '${name}: expected a line, got ${err.line} (${err.describe()})'
+				continue
+			}
+			assert false, '${name}: unexpected error type: ${err.msg()}'
+		}
+		assert false, '${name}: expected a bundle error'
+	}
+}

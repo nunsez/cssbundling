@@ -204,26 +204,21 @@ mut:
 }
 
 fn (mut ctx BundleContext) bundle_file(path string, is_entry bool) !string {
-	source := os.read_file(path) or {
-		return BundleError{
-			kind:    .missing_file
-			message: 'not found'
-			file:    path
-		}
-	}
+	source := os.read_file(path) or { return error('read ${path}: ${err.msg()}') }
 	if path !in ctx.files {
 		ctx.files << path
 	}
 	return scan_file(source, path, is_entry, mut ctx)!
 }
 
-fn (mut ctx BundleContext) import_file(written string, importer string) !string {
+fn (mut ctx BundleContext) import_file(written string, importer string, line int) !string {
 	lower := written.to_lower()
 	if lower.starts_with('http://') || lower.starts_with('https://') || written.starts_with('//') {
 		return BundleError{
 			kind:    .remote_url
 			message: written
 			file:    importer
+			line:    line
 		}
 	}
 	if written == '' {
@@ -231,6 +226,7 @@ fn (mut ctx BundleContext) import_file(written string, importer string) !string 
 			kind:    .syntax
 			message: 'empty @import url'
 			file:    importer
+			line:    line
 		}
 	}
 	if is_absolute_url(written) {
@@ -238,6 +234,7 @@ fn (mut ctx BundleContext) import_file(written string, importer string) !string 
 			kind:    .path_outside_root
 			message: '${written} is absolute; imports resolve against the importing file'
 			file:    importer
+			line:    line
 		}
 	}
 	mut resolved := os.norm_path(os.join_path(os.dir(importer), written))
@@ -249,6 +246,7 @@ fn (mut ctx BundleContext) import_file(written string, importer string) !string 
 			kind:    .path_outside_root
 			message: '${written} escapes the import root'
 			file:    importer
+			line:    line
 		}
 	}
 	if !os.is_file(resolved) {
@@ -256,6 +254,7 @@ fn (mut ctx BundleContext) import_file(written string, importer string) !string 
 			kind:    .missing_file
 			message: '${written} not found'
 			file:    resolved
+			line:    line
 		}
 	}
 	if resolved in ctx.stack {
@@ -269,6 +268,7 @@ fn (mut ctx BundleContext) import_file(written string, importer string) !string 
 			kind:    .cycle
 			message: chain.join(' -> ')
 			file:    importer
+			line:    line
 			chain:   chain
 		}
 	}

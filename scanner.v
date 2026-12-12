@@ -79,7 +79,7 @@ fn scan_file(source string, file_path string, is_entry bool, mut ctx BundleConte
 					return syntax_error(file_path, text, i, err.msg())
 				}
 				trim_indent(mut out)
-				content := ctx.import_file(prelude.url, file_path)!
+				content := ctx.import_file(prelude.url, file_path, line_at(text, i))!
 				out << wrap_import(content, prelude, eol).bytes()
 				next := skip_after_import(text, prelude.end)
 				if (prelude.anonymous_layer || prelude.layer != none) && next <= last_content {
