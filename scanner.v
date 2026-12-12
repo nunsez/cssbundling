@@ -12,6 +12,7 @@ enum BlockKind {
 fn scan_file(source string, file_path string, is_entry bool, mut ctx BundleContext) !string {
 	text := strip_bom(source)
 	eol := detect_eol(text)
+	last_content := last_content_index(text)
 	mut out := []u8{}
 	mut i := 0
 	mut depth := 0
@@ -81,8 +82,7 @@ fn scan_file(source string, file_path string, is_entry bool, mut ctx BundleConte
 				content := ctx.import_file(prelude.url, file_path)!
 				out << wrap_import(content, prelude, eol).bytes()
 				next := skip_after_import(text, prelude.end)
-				if (prelude.anonymous_layer || prelude.layer != none)
-					&& has_content_after(text, next) {
+				if (prelude.anonymous_layer || prelude.layer != none) && next <= last_content {
 					out << eol.bytes()
 				}
 				i = next
@@ -209,14 +209,19 @@ fn trim_indent(mut out []u8) {
 	}
 }
 
-fn has_content_after(text string, start int) bool {
-	for i := start; i < text.len; i++ {
+// last_content_index returns the index of the last non-whitespace character, or
+// -1 for a sheet that is whitespace only. It is computed once per sheet so the
+// check after every inlined @import stays O(1).
+fn last_content_index(text string) int {
+	mut i := text.len - 1
+	for i >= 0 {
 		c := text[i]
 		if c != ` ` && c != `\t` && c != `\n` && c != `\r` {
-			return true
+			return i
 		}
+		i--
 	}
-	return false
+	return -1
 }
 
 fn skip_after_import(text string, start int) int {
