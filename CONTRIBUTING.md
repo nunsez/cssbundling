@@ -65,7 +65,8 @@ These apply to every change, human or agent:
 The module ships a bundler and a watcher, not a build system and not a web
 server. Out of scope, permanently:
 
-- HTTP, static serving, cache headers, `ETag`, compression.
+- HTTP, static serving, cache headers and compression. `revision()` is a content
+  hash the caller may cache-bust with; the module never sets a header.
 - Minification, autoprefixing, vendor prefixes, source maps.
 - A general CSS tokenizer or parser: the scanner only finds top-level `@import`
   outside comments, strings and blocks. Grow it into a tokenizer only when a

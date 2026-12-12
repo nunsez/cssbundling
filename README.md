@@ -91,6 +91,9 @@ css := watcher.css('app')!
 - `start()` may run before entries exist; `add()` adds one at runtime and
   validates it against the existing set; `revalidate()` rebuilds synchronously;
   `stop()` is idempotent.
+- `css(name)` is the last good bundle, `last_error(name)` the current error text,
+  `revision(name)` a content hash for cache busting, `names()` the sorted keys.
+  An unknown name is an error, never an empty value.
 - The whole entry set is validated up front: duplicate names or outputs, and an
   output that is an entry or another entry's source or import target.
 

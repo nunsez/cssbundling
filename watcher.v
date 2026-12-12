@@ -209,7 +209,8 @@ pub fn (mut w Watcher) css(name string) !string {
 	return state.css
 }
 
-// revision returns a stable ETag value for the cached bundle of name.
+// revision returns a content hash of the cached bundle of name, for cache
+// busting. It changes only when the bundle changes.
 pub fn (mut w Watcher) revision(name string) !string {
 	w.mutex.rlock()
 	defer { w.mutex.runlock() }
