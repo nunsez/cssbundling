@@ -8,12 +8,14 @@ fn test_fixtures() ! {
 	mut cases := []string{}
 	for name in os.ls(root)! {
 		dir := os.join_path(root, name)
-		if os.is_dir(dir) && os.is_file(os.join_path(dir, 'in.css')) {
-			cases << dir
+		if !os.is_dir(dir) {
+			continue
 		}
+		assert os.is_file(os.join_path(dir, 'in.css')), '${name}: a fixture needs in.css'
+		assert os.is_file(os.join_path(dir, 'out.css')), '${name}: a fixture needs out.css'
+		cases << dir
 	}
 	cases.sort()
-	assert cases.len == 53, 'expected 53 fixtures, got ${cases.len}'
 
 	for dir in cases {
 		name := os.base(dir)
