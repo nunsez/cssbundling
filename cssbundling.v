@@ -247,7 +247,7 @@ fn (mut ctx BundleContext) import_file(written string, importer string) !string 
 	if !ctx.inside_root(resolved) {
 		return BundleError{
 			kind:    .path_outside_root
-			message: '${written} escapes the entry directory'
+			message: '${written} escapes the import root'
 			file:    importer
 		}
 	}

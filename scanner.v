@@ -66,7 +66,7 @@ fn scan_file(source string, file_path string, is_entry bool, mut ctx BundleConte
 				if seen_rule {
 					return BundleError{
 						kind:    .invalid_position
-						message: '@import after a style rule'
+						message: '@import after another rule'
 						file:    file_path
 						line:    line_at(text, i)
 					}

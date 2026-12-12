@@ -1,2 +1,2 @@
 /* error: path-outside-root
-   ../outside.css escapes the entry directory */
+   ../outside.css escapes the import root */
