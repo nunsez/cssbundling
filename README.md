@@ -81,6 +81,10 @@ css := watcher.css('app')!
   (`file:line` when known). A broken first build does not abort construction: an
   existing output file becomes the last good CSS, and `css()` returns `''` until
   the first success — check `last_error` before serving from memory.
+- A failed **write** is not a failed rebuild: the new bundle stays in `css()` and
+  in `revision()`, `last_error` records the write error, and the write is
+  retried with backoff capped at 30 s. The output file lags the cache until a
+  retry succeeds; the disk is never the source of truth for the cache.
 - Errors and recoveries go to stderr with a `[cssbundling]` prefix unless
   `on_error` / `on_recover` override it. Callbacks fire when the error text
   changes, not on every retry, and must not call `stop()`.

@@ -179,7 +179,9 @@ Two channels, never merged:
   run before entries are added, and `add()` is safe while the loop runs.
 - A failed rebuild keeps the last good bundle and records `last_error`. A broken
   initial build does not abort construction: an existing output file becomes the
-  last good CSS, and the missing path stays watched for recovery.
+  last good CSS, and the missing path stays watched for recovery. A failed
+  output write is not a failed rebuild: the new bundle stays cached and is
+  retried with backoff, so the file lags the cache, never the other way round.
 - Every write is atomic (temp file + rename) and every multi-output write is
   transactional: all temp files first, existing outputs backed up, restored if a
   rename fails. Do not write an output in place.

@@ -68,7 +68,9 @@ link to it rather than copying it here. The commit, test and API rules in
 - **Last good bundle wins.** A failed rebuild records the error, keeps the
   previous bundle and keeps watching. A broken initial build does not abort
   construction: an existing output file becomes the last good CSS. Never clear
-  `css()` on a failure.
+  `css()` on a failure. A failed output write is the one case where the cache
+  moves ahead: the new bundle stays cached, the error is recorded and the write
+  is retried, so the file lags the cache and never the reverse.
 - **Validation happens up front.** `new_watcher` validates the whole entry set
   (duplicate names/outputs, an output that is an entry or another entry's source
   or import target); `add()` validates against entries that already exist;
