@@ -1,0 +1,2 @@
+/* error: path-outside-root
+   /styles/base.css is absolute; imports resolve against the importing file */

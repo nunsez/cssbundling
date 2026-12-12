@@ -231,6 +231,13 @@ fn (mut ctx BundleContext) import_file(written string, importer string) !string 
 			file:    importer
 		}
 	}
+	if is_absolute_url(written) {
+		return BundleError{
+			kind:    .path_outside_root
+			message: '${written} is absolute; imports resolve against the importing file'
+			file:    importer
+		}
+	}
 	mut resolved := os.norm_path(os.join_path(os.dir(importer), written))
 	if os.exists(resolved) {
 		resolved = os.real_path(resolved)
@@ -268,6 +275,27 @@ fn (mut ctx BundleContext) import_file(written string, importer string) !string 
 		ctx.stack.pop()
 	}
 	return ctx.bundle_file(resolved, false)!
+}
+
+// is_absolute_url reports a url the bundler cannot resolve against the
+// importing file: a site-root path, or a filesystem-absolute path on Windows.
+// A protocol-relative `//host/...` is classified as remote_url before this.
+fn is_absolute_url(written string) bool {
+	if written.starts_with('/') {
+		return true
+	}
+	$if windows {
+		if written.starts_with('\\') {
+			return true
+		}
+		if written.len >= 2 && written[1] == `:` {
+			first := written[0]
+			if (first >= `a` && first <= `z`) || (first >= `A` && first <= `Z`) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 fn (ctx &BundleContext) inside_root(path string) bool {

@@ -130,7 +130,7 @@ css := cssbundling.bundle('styles/app.css') or {
 |---|---|
 | `missing_file` | an imported file does not exist |
 | `cycle` | import cycle |
-| `path_outside_root` | import escapes the root |
+| `path_outside_root` | import escapes the root, or is an absolute url |
 | `remote_url` | `http(s)://` or protocol-relative URL |
 | `invalid_position` | `@import` inside a block, or after a style rule |
 | `syntax` | malformed at-rule (e.g. missing `;`) |

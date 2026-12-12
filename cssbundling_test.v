@@ -13,7 +13,7 @@ fn test_fixtures() ! {
 		}
 	}
 	cases.sort()
-	assert cases.len == 48, 'expected 48 fixtures, got ${cases.len}'
+	assert cases.len == 49, 'expected 49 fixtures, got ${cases.len}'
 
 	for dir in cases {
 		name := os.base(dir)
