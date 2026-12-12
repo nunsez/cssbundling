@@ -13,7 +13,7 @@ fn scan_file(source string, file_path string, is_entry bool, mut ctx BundleConte
 	text := strip_bom(source)
 	eol := detect_eol(text)
 	last_content := last_content_index(text)
-	mut out := []u8{}
+	mut out := []u8{cap: text.len}
 	mut i := 0
 	mut depth := 0
 	mut blocks := []BlockKind{}
