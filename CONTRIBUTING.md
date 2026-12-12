@@ -31,7 +31,8 @@ help` lists them. A single flow can be rerun on its own, for example
   the thread that happens to run it.
 - `check-md` — fails on a markdown code block that does not compile or a line
   longer than 100 characters. Partial snippets use the `v okfmt` fence, which
-  checks formatting only.
+  checks formatting only. `.vcheckignore` skips `bin/`, so the rendered docs
+  from `make.vsh docs` cannot break the gate.
 - `fmt` — `v fmt -verify .`; run `v fmt -w .` first.
 - `vet` — `v vet -W .`: warnings are errors, so a public symbol without a doc
   comment fails the gate.
