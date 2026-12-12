@@ -48,7 +48,7 @@ fn (mut c Cursor) parse_string_value() !string {
 		}
 		if ch == quote {
 			c.i = j + 1
-			return c.text[start..j]
+			return unescape_css(c.text[start..j])
 		}
 		j++
 	}
@@ -68,15 +68,85 @@ fn (mut c Cursor) parse_url_value() !string {
 		return value
 	}
 	start := c.i
-	for c.i < c.text.len && c.text[c.i] != `)` {
+	for c.i < c.text.len {
+		ch := c.text[c.i]
+		if ch == `\\` {
+			c.i += 2
+			continue
+		}
+		if ch == `)` {
+			break
+		}
 		c.i++
 	}
 	if c.at_end() {
 		return error('missing ) in url()')
 	}
-	value := c.text[start..c.i].trim_space()
+	value := unescape_css(c.text[start..c.i].trim_space())
 	c.i++
 	return value
+}
+
+// unescape_css resolves the escape sequences of a url or a quoted string: `\)`
+// is a literal `)`, `\41` is `A`, and a backslash before a newline continues the
+// value on the next line. The result is what the filesystem is looked up with.
+fn unescape_css(value string) string {
+	if !value.contains('\\') {
+		return value
+	}
+	mut out := []u8{cap: value.len}
+	mut i := 0
+	for i < value.len {
+		if value[i] != `\\` {
+			out << value[i]
+			i++
+			continue
+		}
+		i++
+		if i >= value.len {
+			break
+		}
+		if value[i] == `\n` || value[i] == `\r` {
+			i += if value[i] == `\r` && i + 1 < value.len && value[i + 1] == `\n` {
+				2
+			} else {
+				1
+			}
+			continue
+		}
+		mut code := 0
+		mut digits := 0
+		for digits < 6 && i < value.len && is_hex_digit(value[i]) {
+			code = code * 16 + hex_value(value[i])
+			i++
+			digits++
+		}
+		if digits > 0 {
+			// A single whitespace after a hex escape belongs to the escape.
+			if i < value.len && (value[i] == ` ` || value[i] == `\t` || value[i] == `\n`
+				|| value[i] == `\r`) {
+				i++
+			}
+			if code > 0 && code <= 0x10FFFF {
+				out << rune(code).str().bytes()
+			}
+			continue
+		}
+		out << value[i]
+		i++
+	}
+	return out.bytestr()
+}
+
+fn is_hex_digit(c u8) bool {
+	return (c >= `0` && c <= `9`) || (c >= `a` && c <= `f`) || (c >= `A` && c <= `F`)
+}
+
+fn hex_value(c u8) int {
+	if c >= `0` && c <= `9` {
+		return int(c - `0`)
+	}
+	return int((c | 0x20) - `a`) + 10
 }
 
 fn (mut c Cursor) read_paren_group() !string {

@@ -13,7 +13,7 @@ fn test_fixtures() ! {
 		}
 	}
 	cases.sort()
-	assert cases.len == 51, 'expected 51 fixtures, got ${cases.len}'
+	assert cases.len == 52, 'expected 52 fixtures, got ${cases.len}'
 
 	for dir in cases {
 		name := os.base(dir)
@@ -185,6 +185,16 @@ fn test_bundle_jobs_rejects_an_output_that_is_another_jobs_source() ! {
 		return
 	}
 	assert false, 'bundle_jobs must reject an output that is another job source'
+}
+
+fn test_unescape_css() {
+	assert unescape_css('a.css') == 'a.css'
+	assert unescape_css(r'x\)y.css') == 'x)y.css'
+	assert unescape_css(r'a\ b.css') == 'a b.css'
+	assert unescape_css(r'\41.css') == 'A.css'
+	assert unescape_css(r'\41 .css') == 'A.css'
+	assert unescape_css(r'a\\b.css') == r'a\b.css'
+	assert unescape_css('a\\\nb.css') == 'ab.css'
 }
 
 fn test_bundle_error_describe_includes_location() {
