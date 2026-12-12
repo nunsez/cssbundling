@@ -89,12 +89,30 @@ fn scan_file(source string, file_path string, is_entry bool, mut ctx BundleConte
 				stmt_start = i
 				continue
 			}
-			if name == 'charset' && depth == 0 && !is_entry {
-				return BundleError{
-					kind:    .unsupported_construct
-					message: '@charset inside an imported sheet (hoist it or reject)'
-					file:    file_path
-					line:    line_at(text, i)
+			if name == 'charset' {
+				if depth > 0 {
+					return BundleError{
+						kind:    .invalid_position
+						message: '@charset inside a block'
+						file:    file_path
+						line:    line_at(text, i)
+					}
+				}
+				if !is_entry {
+					return BundleError{
+						kind:    .unsupported_construct
+						message: '@charset inside an imported sheet'
+						file:    file_path
+						line:    line_at(text, i)
+					}
+				}
+				if out.len > 0 {
+					return BundleError{
+						kind:    .invalid_position
+						message: '@charset must be the first rule of the entry'
+						file:    file_path
+						line:    line_at(text, i)
+					}
 				}
 			}
 			if depth == 0 && name !in ['charset', 'layer', 'import'] {

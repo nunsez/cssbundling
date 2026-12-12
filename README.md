@@ -110,7 +110,8 @@ watcher.add(cssbundling.WatcherEntry{
 3. A top-level `@layer` block gets a blank line before its closing `}` and, when
    content follows, after the block. Other inlined sheets add no blank lines;
    whitespace around the replaced at-rule is collapsed.
-4. A leading `@charset` stays first; a UTF-8 BOM is stripped; CRLF is preserved.
+4. `@charset` must be the first rule of the entry and is kept first; a UTF-8 BOM
+   is stripped; CRLF is preserved.
 5. Comments and formatting are kept as written — there is no minifier.
 
 ## Errors
@@ -137,9 +138,9 @@ css := cssbundling.bundle('styles/app.css') or {
 | `cycle` | import cycle |
 | `path_outside_root` | import escapes the root, or is an absolute url |
 | `remote_url` | `http(s)://` or protocol-relative URL |
-| `invalid_position` | `@import` inside a block, or after a style rule |
+| `invalid_position` | `@import` inside a block or after a style rule, or a misplaced `@charset` |
 | `syntax` | malformed at-rule (e.g. missing `;`) |
-| `unsupported_construct` | cannot be inlined (`@charset` inside a wrapped sheet) |
+| `unsupported_construct` | cannot be inlined (`@charset` inside an imported sheet) |
 
 A configuration or IO failure is a plain `IError` with no `kind`: an empty or
 conflicting output path, a target that is a directory, a failed write, an
