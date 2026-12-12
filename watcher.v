@@ -132,10 +132,10 @@ pub fn (mut w Watcher) add(opts WatcherEntry) !string {
 // bundled once instead of twice.
 fn (mut w Watcher) add_built(opts WatcherEntry, mut state WatcherEntryState) !string {
 	if opts.entry == '' {
-		return error('cssbundling: watcher entry path is empty')
+		return error('watcher entry path is empty')
 	}
 	if opts.output != '' && same_path(opts.entry, opts.output) {
-		return error('cssbundling: watcher output must differ from entry "${opts.entry}"')
+		return error('watcher output must differ from entry "${opts.entry}"')
 	}
 	name := watcher_name(opts)
 
@@ -147,23 +147,23 @@ fn (mut w Watcher) add_built(opts WatcherEntry, mut state WatcherEntryState) !st
 	if name in w.entries {
 		w.mutex.unlock()
 		w.rebuild_mutex.unlock()
-		return error('cssbundling: watcher entry "${name}" already exists')
+		return error('watcher entry "${name}" already exists')
 	}
 	for other_name, other in w.entries {
 		if opts.output != '' && other.output != '' && same_path(other.output, opts.output) {
 			w.mutex.unlock()
 			w.rebuild_mutex.unlock()
-			return error('cssbundling: watcher output "${opts.output}" is already used by "${other_name}"')
+			return error('watcher output "${opts.output}" is already used by "${other_name}"')
 		}
 		if opts.output != '' && same_path(other.entry, opts.output) {
 			w.mutex.unlock()
 			w.rebuild_mutex.unlock()
-			return error('cssbundling: watcher output "${opts.output}" would overwrite entry "${other_name}"')
+			return error('watcher output "${opts.output}" would overwrite entry "${other_name}"')
 		}
 		if other.output != '' && same_path(opts.entry, other.output) {
 			w.mutex.unlock()
 			w.rebuild_mutex.unlock()
-			return error('cssbundling: watcher entry "${name}" would be overwritten by output of "${other_name}"')
+			return error('watcher entry "${name}" would be overwritten by output of "${other_name}"')
 		}
 	}
 	w.mutex.unlock()
@@ -171,11 +171,11 @@ fn (mut w Watcher) add_built(opts WatcherEntry, mut state WatcherEntryState) !st
 	if state.last_error == '' && state.output != '' {
 		if w.output_conflicts_with_others(name, state.output) {
 			w.rebuild_mutex.unlock()
-			return error('cssbundling: watcher output "${state.output}" would overwrite a source file of another entry')
+			return error('watcher output "${state.output}" would overwrite a source file of another entry')
 		}
 		if w.sources_conflict_with_outputs(name, state.files.map(it.path)) {
 			w.rebuild_mutex.unlock()
-			return error('cssbundling: watcher entry "${name}" reads another entry output')
+			return error('watcher entry "${name}" reads another entry output')
 		}
 		write_atomic(state.output, state.css) or {
 			state.last_error = error_text(err)
@@ -215,7 +215,7 @@ pub fn (mut w Watcher) remove(name string) ! {
 	w.mutex.lock()
 	defer { w.mutex.unlock() }
 	if name !in w.entries {
-		return error('cssbundling: unknown watcher entry "${name}"')
+		return error('unknown watcher entry "${name}"')
 	}
 	w.entries.delete(name)
 }
@@ -224,7 +224,7 @@ pub fn (mut w Watcher) remove(name string) ! {
 pub fn (mut w Watcher) css(name string) !string {
 	w.mutex.rlock()
 	defer { w.mutex.runlock() }
-	state := w.entries[name] or { return error('cssbundling: unknown watcher entry "${name}"') }
+	state := w.entries[name] or { return error('unknown watcher entry "${name}"') }
 	return state.css
 }
 
@@ -233,7 +233,7 @@ pub fn (mut w Watcher) css(name string) !string {
 pub fn (mut w Watcher) revision(name string) !string {
 	w.mutex.rlock()
 	defer { w.mutex.runlock() }
-	state := w.entries[name] or { return error('cssbundling: unknown watcher entry "${name}"') }
+	state := w.entries[name] or { return error('unknown watcher entry "${name}"') }
 	return state.revision
 }
 
@@ -241,7 +241,7 @@ pub fn (mut w Watcher) revision(name string) !string {
 pub fn (mut w Watcher) last_error(name string) !string {
 	w.mutex.rlock()
 	defer { w.mutex.runlock() }
-	state := w.entries[name] or { return error('cssbundling: unknown watcher entry "${name}"') }
+	state := w.entries[name] or { return error('unknown watcher entry "${name}"') }
 	return state.last_error
 }
 
@@ -250,7 +250,7 @@ pub fn (mut w Watcher) last_error(name string) !string {
 pub fn (mut w Watcher) files(name string) ![]string {
 	w.mutex.rlock()
 	defer { w.mutex.runlock() }
-	state := w.entries[name] or { return error('cssbundling: unknown watcher entry "${name}"') }
+	state := w.entries[name] or { return error('unknown watcher entry "${name}"') }
 	return state.files.map(it.path)
 }
 
@@ -262,7 +262,7 @@ pub fn (mut w Watcher) rebuild(name string) !string {
 	state := w.entries[name] or {
 		w.mutex.runlock()
 		w.rebuild_mutex.unlock()
-		return error('cssbundling: unknown watcher entry "${name}"')
+		return error('unknown watcher entry "${name}"')
 	}
 	w.mutex.runlock()
 	change := w.rebuild_entry(name, state)
@@ -344,15 +344,15 @@ fn validate_watcher_entries(entries []WatcherEntry) ! {
 	mut names := []string{cap: entries.len}
 	for i, entry in entries {
 		if entry.entry == '' {
-			return error('cssbundling: watcher entry path is empty')
+			return error('watcher entry path is empty')
 		}
 		name := watcher_name(entry)
 		if name in names {
-			return error('cssbundling: watcher entry "${name}" already exists')
+			return error('watcher entry "${name}" already exists')
 		}
 		names << name
 		if entry.output != '' && same_path(entry.entry, entry.output) {
-			return error('cssbundling: watcher output must differ from entry "${entry.entry}"')
+			return error('watcher output must differ from entry "${entry.entry}"')
 		}
 		if entry.output == '' {
 			continue
@@ -362,10 +362,10 @@ fn validate_watcher_entries(entries []WatcherEntry) ! {
 				continue
 			}
 			if other.output != '' && same_path(other.output, entry.output) {
-				return error('cssbundling: watcher output "${entry.output}" is already used by "${watcher_name(other)}"')
+				return error('watcher output "${entry.output}" is already used by "${watcher_name(other)}"')
 			}
 			if same_path(other.entry, entry.output) {
-				return error('cssbundling: watcher output "${entry.output}" would overwrite entry "${watcher_name(other)}"')
+				return error('watcher output "${entry.output}" would overwrite entry "${watcher_name(other)}"')
 			}
 		}
 	}
@@ -390,9 +390,9 @@ fn validate_watcher_sources(entries []WatcherEntry) ![]WatcherEntryState {
 			files := state.files.map(it.path)
 			if output_conflicts(files, entry.output) {
 				if state.last_error == '' {
-					return error('cssbundling: watcher output "${entry.output}" would overwrite a source file of another entry')
+					return error('watcher output "${entry.output}" would overwrite a source file of another entry')
 				}
-				return error('cssbundling: watcher output "${entry.output}" would be imported by an entry')
+				return error('watcher output "${entry.output}" would be imported by an entry')
 			}
 		}
 	}
