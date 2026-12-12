@@ -51,10 +51,12 @@ link to it rather than copying it here. The commit, test and API rules in
 - **Scanner, not a tokenizer.** The scanner skips comments, strings and blocks
   only to find top-level `@import`. Do not grow it into a general CSS parser
   "while you are there"; that is a separate decision with its own cost.
-- **`BundleError` is the only error type.** It carries `kind`, `message`, `file`,
-  `line`, `chain` and `files`. Classify with `kind`, render with `describe()`.
-  `msg()` and `code()` exist for `IError`; `msg()` must keep appending the
-  location, and `code()` is never a classification channel.
+- **`BundleError` is the error type of a bundle failure.** It carries `kind`,
+  `message`, `file`, `line`, `chain` and `files`. Classify with `kind`, render
+  with `describe()`. `msg()` and `code()` exist for `IError`; `msg()` must keep
+  appending the location, and `code()` is never a classification channel. A
+  configuration or IO failure is a plain `IError` without a `kind`; it never
+  describes a problem in the CSS.
 - **`BundleError.files` is what keeps the watcher alive.** It lists every source
   read before the failure, so a fix in any of them triggers a rebuild. Dropping a
   file from that list turns recovery into "restart the watcher".

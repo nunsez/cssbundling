@@ -111,8 +111,9 @@ watcher.add(cssbundling.WatcherEntry{
 
 ## Errors
 
-`BundleError` is the only error type. `kind` is the machine-readable reason,
-`describe()` appends `file:line`, `chain` lists the import path of a cycle:
+`BundleError` is the error type of a bundle failure. `kind` is the
+machine-readable reason, `describe()` appends `file:line`, `chain` lists the
+import path of a cycle:
 
 ```v okfmt
 css := cssbundling.bundle('styles/app.css') or {
@@ -135,6 +136,21 @@ css := cssbundling.bundle('styles/app.css') or {
 | `invalid_position` | `@import` inside a block, or after a style rule |
 | `syntax` | malformed at-rule (e.g. missing `;`) |
 | `unsupported_construct` | cannot be inlined (`@charset` inside a wrapped sheet) |
+
+A configuration or IO failure is a plain `IError` with no `kind`: an empty or
+conflicting output path, a target that is a directory, a failed write, an
+unknown watcher entry. Those never describe a problem in the CSS, so branch on
+`err is BundleError` first and fall back to `err.msg()`:
+
+```v okfmt
+cssbundling.bundle_to('styles/app.css', 'static/css/app.css') or {
+	if err is cssbundling.BundleError {
+		eprintln('${err.kind}: ${err.describe()}')
+	} else {
+		eprintln(err.msg())
+	}
+}
+```
 
 `label()` renders the kebab-case spelling of a kind (`path-outside-root`).
 

@@ -141,9 +141,12 @@ is a convenience, not a licence to make a helper `pub`.
 - A doc comment states the contract and its invariants — what the caller may
   rely on and what the function will not do. Two sentences unless the contract
   is genuinely complex.
-- `BundleError` is the only error type this module returns. Classify with
-  `kind`, render with `describe()` (which appends `file:line` when known).
-  `msg()` and `code()` exist for `IError`; never classify with the number.
+- `BundleError` is the error type of a bundle failure: classify with `kind`,
+  render with `describe()` (which appends `file:line` when known). `msg()` and
+  `code()` exist for `IError`; never classify with the number. A configuration
+  or IO failure — an empty or conflicting output path, a failed write, an
+  unknown watcher entry — is a plain `IError` without a `kind`, because it does
+  not describe a problem in the CSS.
 - `BundleErrorKind` is frozen for 0.x. A new kind needs a fixture, a README row
   and a note in the changelog of the consuming project, because every consumer
   that switches on the enum must handle it.
