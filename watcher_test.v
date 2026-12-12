@@ -636,3 +636,101 @@ fn test_watcher_detects_an_output_that_becomes_a_source() ! {
 	assert os.read_file(out)! == '.a { color: red; }\n'
 	w.stop()
 }
+
+fn test_watcher_lists_the_tracked_files() ! {
+	dir := new_temp_case()!
+	defer { os.rmdir_all(dir) or {} }
+	os.write_file(os.join_path(dir, 'a.css'), '.a { color: red; }\n')!
+	entry := os.join_path(dir, 'in.css')
+	os.write_file(entry, '@import "a.css";\n')!
+	mut w := new_watcher(WatcherOptions{
+		entries: [
+			WatcherEntry{
+				name:  'app'
+				entry: entry
+				root:  dir
+			},
+		]
+	})!
+	files := w.files('app')!
+	assert files.len == 2, 'a source and its import must be tracked: ${files}'
+	assert files[0].ends_with('in.css')
+	assert files[1].ends_with('a.css')
+	assert os.is_abs_path(files[0]), 'tracked paths must be absolute: ${files[0]}'
+	w.files('missing') or {
+		assert err.msg().contains('unknown watcher entry')
+		w.stop()
+		return
+	}
+	assert false, 'an unknown entry must be an error'
+}
+
+fn test_watcher_rebuilds_one_entry_on_demand() ! {
+	dir := new_temp_case()!
+	defer { os.rmdir_all(dir) or {} }
+	os.write_file(os.join_path(dir, 'a.css'), '.a { color: red; }\n')!
+	entry := os.join_path(dir, 'in.css')
+	os.write_file(entry, '@import "a.css";\n')!
+	mut w := new_watcher(WatcherOptions{
+		entries: [
+			WatcherEntry{
+				name:  'app'
+				entry: entry
+				root:  dir
+			},
+		]
+	})!
+	// The stamps do not move, so only an explicit rebuild can see the change.
+	os.write_file(os.join_path(dir, 'a.css'), '.a { color: blue; }\n')!
+	error_text_after := w.rebuild('app')!
+	assert error_text_after == ''
+	assert w.css('app')! == '.a { color: blue; }\n'
+
+	os.write_file(os.join_path(dir, 'a.css'), '@import "missing.css";\n')!
+	broken := w.rebuild('app')!
+	assert broken != '', 'a broken rebuild must report its error text'
+	assert w.css('app')! == '.a { color: blue; }\n', 'the last good bundle must survive'
+	w.rebuild('missing') or {
+		assert err.msg().contains('unknown watcher entry')
+		w.stop()
+		return
+	}
+	assert false, 'rebuilding an unknown entry must be an error'
+}
+
+fn test_watcher_removes_an_entry() ! {
+	dir := new_temp_case()!
+	defer { os.rmdir_all(dir) or {} }
+	os.write_file(os.join_path(dir, 'a.css'), '.a { color: red; }\n')!
+	entry := os.join_path(dir, 'in.css')
+	os.write_file(entry, '@import "a.css";\n')!
+	out := os.join_path(dir, 'out.css')
+	mut w := new_watcher(WatcherOptions{
+		entries: [
+			WatcherEntry{
+				name:   'app'
+				entry:  entry
+				root:   dir
+				output: out
+			},
+		]
+	})!
+	assert w.names() == ['app']
+	w.remove('app')!
+	assert w.names() == []string{}
+
+	mut read_error := ''
+	w.css('app') or { read_error = err.msg() }
+	assert read_error.contains('unknown watcher entry'), 'a removed entry must not be readable'
+
+	mut second_remove := ''
+	w.remove('app') or { second_remove = err.msg() }
+	assert second_remove.contains('unknown watcher entry'), 'removing twice must fail'
+
+	// A removed entry is no longer polled: its output must stay untouched.
+	os.write_file(os.join_path(dir, 'a.css'), '.a { color: blue; }\n')!
+	touch_forward(os.join_path(dir, 'a.css'))!
+	w.revalidate()
+	assert os.read_file(out)! == '.a { color: red; }\n', 'a removed entry must not be rebuilt'
+	w.stop()
+}

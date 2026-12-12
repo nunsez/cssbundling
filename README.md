@@ -91,6 +91,9 @@ css := watcher.css('app')!
 - `start()` may run before entries exist; `add()` adds one at runtime and
   validates it against the existing set; `revalidate()` rebuilds synchronously;
   `stop()` is idempotent.
+- `remove(name)` drops an entry and stops watching it, `rebuild(name)` rebuilds
+  one entry now whatever its stamps say and returns its error text, and
+  `files(name)` lists the absolute paths it tracks.
 - `css(name)` is the last good bundle, `last_error(name)` the current error text,
   `revision(name)` a content hash for cache busting, `names()` the sorted keys.
   An unknown name is an error, never an empty value.

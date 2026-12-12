@@ -207,6 +207,19 @@ pub fn (mut w Watcher) start() {
 	spawn watch_loop(mut w)
 }
 
+// remove drops an entrypoint from the cache. It stops watching and writing for
+// it and leaves its output file as it is; an unknown name is an error.
+pub fn (mut w Watcher) remove(name string) ! {
+	w.rebuild_mutex.lock()
+	defer { w.rebuild_mutex.unlock() }
+	w.mutex.lock()
+	defer { w.mutex.unlock() }
+	if name !in w.entries {
+		return error('cssbundling: unknown watcher entry "${name}"')
+	}
+	w.entries.delete(name)
+}
+
 // css returns the last good bundle for name. It never touches the filesystem.
 pub fn (mut w Watcher) css(name string) !string {
 	w.mutex.rlock()
@@ -230,6 +243,32 @@ pub fn (mut w Watcher) last_error(name string) !string {
 	defer { w.mutex.runlock() }
 	state := w.entries[name] or { return error('cssbundling: unknown watcher entry "${name}"') }
 	return state.last_error
+}
+
+// files returns the absolute paths that entry name tracks, in read order. A fix
+// in any of them triggers a rebuild; an unknown name is an error.
+pub fn (mut w Watcher) files(name string) ![]string {
+	w.mutex.rlock()
+	defer { w.mutex.runlock() }
+	state := w.entries[name] or { return error('cssbundling: unknown watcher entry "${name}"') }
+	return state.files.map(it.path)
+}
+
+// rebuild rebuilds one entrypoint now, whatever its file stamps say, and returns
+// its current error text. It is the single-entry counterpart of revalidate().
+pub fn (mut w Watcher) rebuild(name string) !string {
+	w.rebuild_mutex.lock()
+	w.mutex.rlock()
+	state := w.entries[name] or {
+		w.mutex.runlock()
+		w.rebuild_mutex.unlock()
+		return error('cssbundling: unknown watcher entry "${name}"')
+	}
+	w.mutex.runlock()
+	change := w.rebuild_entry(name, state)
+	w.rebuild_mutex.unlock()
+	w.notify_error_change(change.name, change.previous, change.current)
+	return change.current
 }
 
 // names returns the sorted cache keys.
