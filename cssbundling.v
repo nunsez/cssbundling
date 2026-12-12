@@ -69,6 +69,8 @@ pub:
 // list is what the dev watcher revalidates.
 pub struct BundleOutput {
 pub:
+	// entry is the absolute path of the bundled entrypoint.
+	entry string
 	css   string
 	files []string
 }
@@ -89,8 +91,9 @@ pub fn bundle_many(entries []string, opts BundleOptions) ![]string {
 	return result
 }
 
-// bundle_to bundles entry and writes the result to output atomically.
-pub fn bundle_to(entry string, output string, opts BundleOptions) !string {
+// bundle_to bundles entry and writes the result to output atomically. It
+// returns the bundle, including the files it read.
+pub fn bundle_to(entry string, output string, opts BundleOptions) !BundleOutput {
 	if same_path(entry, output) {
 		return error('output must differ from entry: ${output}')
 	}
@@ -99,7 +102,7 @@ pub fn bundle_to(entry string, output string, opts BundleOptions) !string {
 		return error('output would overwrite a source file: ${output}')
 	}
 	write_atomic(output, out.css)!
-	return out.css
+	return out
 }
 
 fn output_conflicts(files []string, output string) bool {
@@ -177,6 +180,7 @@ pub fn bundle_with_files(entry string, opts BundleOptions) !BundleOutput {
 		return err
 	}
 	return BundleOutput{
+		entry: entry_abs
 		css:   css
 		files: ctx.files
 	}

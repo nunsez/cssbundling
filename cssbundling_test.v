@@ -90,8 +90,9 @@ fn test_bundle_to_writes_the_output() ! {
 	entry := os.join_path(dir, 'in.css')
 	os.write_file(entry, '.a {}\n')!
 	out := os.join_path(dir, 'out.css')
-	css := bundle_to(entry, out)!
-	assert css == '.a {}\n'
+	result := bundle_to(entry, out)!
+	assert result.css == '.a {}\n'
+	assert result.entry == os.real_path(entry)
 	assert os.read_file(out)! == '.a {}\n'
 }
 

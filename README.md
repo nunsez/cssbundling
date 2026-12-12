@@ -16,15 +16,16 @@ the boundary imports may not escape. Widen it explicitly:
 
 ```v okfmt
 out := cssbundling.bundle_with_files('styles/app.css', root: 'styles')!
+println(out.entry) // absolute path of the entrypoint
 println(out.css)
 println(out.files) // absolute paths read, for your own invalidation
 ```
 
 For a production artifact, write it atomically; a failed write leaves the old
-file in place:
+file in place. It returns the bundle, so the files it read are available too:
 
 ```v okfmt
-cssbundling.bundle_to('styles/app.css', 'static/css/app.css')!
+out := cssbundling.bundle_to('styles/app.css', 'static/css/app.css')!
 ```
 
 Several targets are validated as one set before anything is written, then
