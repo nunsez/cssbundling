@@ -169,7 +169,7 @@ fn (mut w Watcher) add_built(opts WatcherEntry, mut state WatcherEntryState) !st
 	}
 	w.mutex.unlock()
 
-	if state.last_error == '' && state.output != '' {
+	if state.output != '' {
 		if w.output_conflicts_with_others(name, state.output) {
 			w.rebuild_mutex.unlock()
 			return error('watcher output "${state.output}" would overwrite a source file of another entry')
@@ -178,9 +178,12 @@ fn (mut w Watcher) add_built(opts WatcherEntry, mut state WatcherEntryState) !st
 			w.rebuild_mutex.unlock()
 			return error('watcher entry "${name}" reads another entry output')
 		}
-		write_atomic(state.output, state.css) or {
-			state.last_error = error_text(err)
-			state.dirty = true
+		if state.last_error == '' {
+			write_atomic(state.output, state.css) or {
+				state.last_error = error_text(err)
+				state.write_error = state.last_error
+				state.dirty = true
+			}
 		}
 	}
 	w.mutex.lock()

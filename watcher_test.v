@@ -787,3 +787,39 @@ fn test_watcher_keeps_a_pending_write_after_a_bundle_error() ! {
 	kept_error := w.last_error('app')!
 	assert kept_error.contains('nope.css'), 'a successful write retry must not clear a bundle error'
 }
+
+fn test_watcher_add_validates_a_failed_entry_against_existing_sources() ! {
+	dir := new_temp_case()!
+	defer { os.rmdir_all(dir) or {} }
+	source := os.join_path(dir, 'a.css')
+	os.write_file(source, '.a { color: red; }\n')!
+	entry_a := os.join_path(dir, 'in_a.css')
+	os.write_file(entry_a, '@import "a.css";\n')!
+	out_a := os.join_path(dir, 'out_a.css')
+	mut w := new_watcher(WatcherOptions{
+		entries: [
+			WatcherEntry{
+				name:   'a'
+				entry:  entry_a
+				root:   dir
+				output: out_a
+			},
+		]
+	})!
+	defer { w.stop() }
+
+	// The new entry cannot build, but its output still must not target a source
+	// of the existing entry.
+	entry_b := os.join_path(dir, 'in_b.css')
+	os.write_file(entry_b, '@import "missing.css";\n')!
+	w.add(WatcherEntry{
+		name:   'b'
+		entry:  entry_b
+		root:   dir
+		output: source
+	}) or {
+		assert err.msg().contains('would overwrite a source file of another entry'), 'unexpected error: ${err.msg()}'
+		return
+	}
+	assert false, 'add() must validate a failed entry against existing sources'
+}
