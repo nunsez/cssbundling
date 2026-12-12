@@ -171,20 +171,26 @@ pub fn bundle_with_files(entry string, opts BundleOptions) !BundleOutput {
 	ctx.stack << entry_abs
 	css := ctx.bundle_file(entry_abs, true) or {
 		if err is BundleError {
-			return BundleError{
-				kind:    err.kind
-				message: err.message
-				file:    err.file
-				line:    err.line
-				chain:   err.chain
-				files:   ctx.files
-			}
+			return err.with_files(ctx.files)
 		}
 		return err
 	}
 	return BundleOutput{
 		css:   css
 		files: ctx.files
+	}
+}
+
+// with_files returns the error carrying the sources read before it. The list is
+// what the watcher tracks, so a fix in any of them triggers a rebuild.
+fn (e BundleError) with_files(files []string) BundleError {
+	return BundleError{
+		kind:    e.kind
+		message: e.message
+		file:    e.file
+		line:    e.line
+		chain:   e.chain
+		files:   files
 	}
 }
 
