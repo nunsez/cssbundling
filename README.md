@@ -118,7 +118,8 @@ watcher.add(cssbundling.WatcherEntry{
    `layer` becomes an anonymous `@layer { … }`.
 3. A top-level `@layer` block gets a blank line before its closing `}` and, when
    content follows, after the block. Other inlined sheets add no blank lines;
-   whitespace around the replaced at-rule is collapsed.
+   indentation before a replaced at-rule and the newline right after it are
+   collapsed, so an extra blank line after an import is preserved.
 4. `@charset` must be the first rule of the entry and is kept first; a UTF-8 BOM
    is stripped; CRLF is preserved.
 5. Comments and formatting are kept as written — there is no minifier.
