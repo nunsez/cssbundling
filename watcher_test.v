@@ -684,12 +684,14 @@ fn test_watcher_rebuilds_one_entry_on_demand() ! {
 	os.write_file(os.join_path(dir, 'a.css'), '.a { color: blue; }\n')!
 	error_text_after := w.rebuild('app')!
 	assert error_text_after == ''
-	assert w.css('app')! == '.a { color: blue; }\n'
+	css_after := w.css('app')!
+	assert css_after == '.a { color: blue; }\n'
 
 	os.write_file(os.join_path(dir, 'a.css'), '@import "missing.css";\n')!
 	broken := w.rebuild('app')!
 	assert broken != '', 'a broken rebuild must report its error text'
-	assert w.css('app')! == '.a { color: blue; }\n', 'the last good bundle must survive'
+	css_kept := w.css('app')!
+	assert css_kept == '.a { color: blue; }\n', 'the last good bundle must survive'
 	w.rebuild('missing') or {
 		assert err.msg().contains('unknown watcher entry')
 		w.stop()
@@ -715,9 +717,11 @@ fn test_watcher_removes_an_entry() ! {
 			},
 		]
 	})!
-	assert w.names() == ['app']
+	names := w.names()
+	assert names == ['app']
 	w.remove('app')!
-	assert w.names() == []string{}
+	names_after := w.names()
+	assert names_after == []string{}
 
 	mut read_error := ''
 	w.css('app') or { read_error = err.msg() }
