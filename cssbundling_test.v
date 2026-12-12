@@ -242,3 +242,22 @@ fn test_bundle_error_carries_the_line_of_an_import_resolution_failure() ! {
 		assert false, '${name}: expected a bundle error'
 	}
 }
+
+fn test_bundle_error_code_is_never_zero() {
+	kinds := [
+		BundleErrorKind.missing_file,
+		.cycle,
+		.path_outside_root,
+		.remote_url,
+		.invalid_position,
+		.syntax,
+		.unsupported_construct,
+	]
+	for kind in kinds {
+		err := BundleError{
+			kind: kind
+		}
+		assert err.code() > 0, '${kind}: code() must not be 0, which reads as "no code"'
+	}
+}
+

@@ -45,9 +45,10 @@ pub fn (e BundleError) describe() string {
 }
 
 // code returns the numeric value of `kind`, which `IError` requires. Classify
-// with `kind`, never with the number.
+// with `kind`, never with the number. The value is offset by one so that no
+// kind maps to 0, which some callers read as "no code".
 pub fn (e BundleError) code() int {
-	return int(e.kind)
+	return int(e.kind) + 1
 }
 
 // label returns the fixture spelling of the error kind (`path-outside-root`).
