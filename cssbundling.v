@@ -526,7 +526,7 @@ fn cleanup_stale(path string) {
 	names := os.ls(dir) or { return }
 	now := time.now().unix()
 	for name in names {
-		if !name.starts_with('${base}.tmp.') && !name.starts_with('${base}.bak.') {
+		if !is_own_temp_name(name, base) {
 			continue
 		}
 		full := os.join_path(dir, name)
@@ -535,6 +535,31 @@ fn cleanup_stale(path string) {
 			os.rm(full) or {}
 		}
 	}
+}
+
+// is_own_temp_name reports whether name is a temp or backup file this module
+// creates for base: a numeric suffix after `.tmp.` or `.bak.`, never a
+// user file that merely shares the prefix.
+fn is_own_temp_name(name string, base string) bool {
+	tmp_prefix := '${base}.tmp.'
+	bak_prefix := '${base}.bak.'
+	mut suffix := ''
+	if name.starts_with(tmp_prefix) {
+		suffix = name[tmp_prefix.len..]
+	} else if name.starts_with(bak_prefix) {
+		suffix = name[bak_prefix.len..]
+	} else {
+		return false
+	}
+	if suffix == '' {
+		return false
+	}
+	for c in suffix {
+		if !(c >= `0` && c <= `9`) && c != `.` {
+			return false
+		}
+	}
+	return true
 }
 
 fn remove_files(paths []string) {
