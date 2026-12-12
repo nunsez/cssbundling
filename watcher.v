@@ -39,6 +39,7 @@ pub:
 @[params]
 pub struct WatcherOptions {
 pub:
+	// interval is the poll period. Zero means 250 ms.
 	interval time.Duration
 	entries  []WatcherEntry
 	// on_error overrides the default stderr logger.
@@ -82,6 +83,8 @@ mut:
 // rebuilds it from one background watcher when a source file changes.
 pub struct Watcher {
 pub:
+	// interval is the poll period, copied from WatcherOptions. Treat it as
+	// read-only after start(): changing it while the loop runs is a data race.
 	interval time.Duration
 mut:
 	mutex         sync.RwMutex
@@ -712,6 +715,7 @@ fn watch_loop(mut w Watcher) {
 	for {
 		w.mutex.lock()
 		running := w.running
+		interval := w.interval
 		w.mutex.unlock()
 		if !running {
 			return
@@ -723,7 +727,7 @@ fn watch_loop(mut w Watcher) {
 		if !still_running {
 			return
 		}
-		time.sleep(w.interval)
+		time.sleep(interval)
 	}
 }
 
