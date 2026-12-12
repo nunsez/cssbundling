@@ -45,22 +45,21 @@ fn test_watcher_revalidates_mtime_and_size() ! {
 	w.stop()
 }
 
-fn test_watcher_revalidates_a_replaced_file_with_the_same_stamp() ! {
+fn test_watcher_revalidates_a_permission_change() ! {
 	dir := new_temp_case()!
 	defer { os.rmdir_all(dir) or {} }
 	path := os.join_path(dir, 'a.css')
 	os.write_file(path, '.a {}\n')!
-	current := file_stamp(path)
-	// ctime is part of the revalidation key: a metadata-only change (a chmod
-	// fix on an unreadable source) must invalidate the stamp even when mtime and
-	// size are unchanged.
-	metadata_only := FileStamp{
-		path:  path
-		mtime: current.mtime
-		size:  current.size
-		ctime: current.ctime - 1
-	}
-	assert stamps_changed([metadata_only]), 'ctime must be part of the revalidation key'
+	st := os.stat(path)!
+	stamp := file_stamp(path)
+	// Toggle the owner write bit: mode must invalidate the stamp even when mtime,
+	// size and the second-granularity ctime do not move. This is how fixing an
+	// unreadable source is noticed.
+	toggled := st.mode ^ u32(0o200)
+	os.chmod(path, int(toggled))!
+	changed := stamps_changed([stamp])
+	os.chmod(path, int(st.mode))!
+	assert changed, 'a permission change must invalidate the stamp'
 }
 
 fn test_watcher_picks_up_changes() ! {

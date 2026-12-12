@@ -55,7 +55,7 @@ entries without writing and returns one `BundleOutput` per entry.
 ## Watching
 
 `Watcher` builds every entrypoint, keeps the last good bundle in memory and
-polls the sources (`mtime + size + ctime`) from one background thread:
+polls the sources (`mtime + size + mode + ctime`) from one background thread:
 
 ```v okfmt
 fn on_css_error(name string, message string) {
@@ -80,10 +80,10 @@ css := watcher.css('app')!
 
 - `name` is the cache key (defaults to `entry`); `root` defaults to the entry
   directory; `output` is optional. `interval` defaults to 250 ms.
-- A source is re-read when its `mtime` (whole seconds), size or `ctime` changes,
-  so an edit that keeps all three inside the same second is not seen until the
-  next write moves one of them. `ctime` also catches a metadata-only change, such
-  as fixing permissions on an unreadable source.
+- A source is re-read when its `mtime` (whole seconds), size, mode or `ctime`
+  changes, so an edit that keeps the timestamps and size inside the same second
+  is not seen until the next write moves one of them. `mode` catches a permission
+  change, such as fixing an unreadable source, without depending on the clock.
 - A failed rebuild keeps the previous bundle and records `last_error(name)`
   (`file:line` when known). A broken first build does not abort construction: an
   existing output file becomes the last good CSS, and `has_bundle(name)` stays

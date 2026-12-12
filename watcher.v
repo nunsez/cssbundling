@@ -50,12 +50,13 @@ pub:
 
 // FileStamp is the revalidation key of one source file. mtime and ctime are in
 // seconds, like os.stat exposes them; size covers same-second edits of a
-// different length and ctime covers a metadata-only change such as a permission
-// fix on an unreadable source.
+// different length, and mode catches a permission change (such as a fix on an
+// unreadable source) without depending on the clock.
 struct FileStamp {
 	path  string
 	mtime i64
 	size  u64
+	mode  u32
 	ctime i64
 }
 
@@ -263,7 +264,8 @@ pub fn (mut w Watcher) css(name string) !string {
 }
 
 // revision returns a content hash of the cached bundle of name, for cache
-// busting. It changes only when the bundle changes.
+// busting. It changes only when the bundle changes; an empty revision means no
+// bundle is available yet, which is what has_bundle() reports.
 pub fn (mut w Watcher) revision(name string) !string {
 	w.mutex.rlock()
 	defer { w.mutex.runlock() }
@@ -755,6 +757,7 @@ fn file_stamp(path string) FileStamp {
 			path:  path
 			mtime: 0
 			size:  0
+			mode:  0
 			ctime: 0
 		}
 	}
@@ -762,6 +765,7 @@ fn file_stamp(path string) FileStamp {
 		path:  path
 		mtime: st.mtime
 		size:  st.size
+		mode:  st.mode
 		ctime: st.ctime
 	}
 }
@@ -769,7 +773,8 @@ fn file_stamp(path string) FileStamp {
 fn stamps_changed(stamps []FileStamp) bool {
 	for stamp in stamps {
 		now := file_stamp(stamp.path)
-		if now.mtime != stamp.mtime || now.size != stamp.size || now.ctime != stamp.ctime {
+		if now.mtime != stamp.mtime || now.size != stamp.size || now.mode != stamp.mode
+			|| now.ctime != stamp.ctime {
 			return true
 		}
 	}
