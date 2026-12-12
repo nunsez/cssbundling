@@ -142,9 +142,8 @@ fn entry_conflict(set []EntryView, candidate EntryView, candidate_index int) str
 // Watcher keeps the last good bundle of every entrypoint in memory and
 // rebuilds it from one background watcher when a source file changes.
 pub struct Watcher {
-pub:
-	interval time.Duration
 mut:
+	interval      time.Duration
 	mutex         sync.RwMutex
 	rebuild_mutex sync.Mutex
 	entries       map[string]WatcherEntryState
