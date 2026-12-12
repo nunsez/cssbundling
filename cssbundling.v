@@ -157,12 +157,12 @@ pub fn bundle_with_files(entry string, opts BundleOptions) !BundleOutput {
 		}
 	}
 	entry_abs := os.real_path(entry)
-	root := if opts.root == '' {
-		os.dir(entry_abs)
-	} else if os.exists(opts.root) {
-		os.real_path(opts.root)
-	} else {
-		os.norm_path(os.abs_path(opts.root))
+	mut root := os.dir(entry_abs)
+	if opts.root != '' {
+		if !os.is_dir(opts.root) {
+			return error('import root is not a directory: ${opts.root}')
+		}
+		root = os.real_path(opts.root)
 	}
 	mut ctx := BundleContext{
 		root:  root

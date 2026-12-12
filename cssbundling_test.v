@@ -187,6 +187,19 @@ fn test_bundle_jobs_rejects_an_output_that_is_another_jobs_source() ! {
 	assert false, 'bundle_jobs must reject an output that is another job source'
 }
 
+fn test_bundle_rejects_a_root_that_is_not_a_directory() ! {
+	dir := os.join_path(os.temp_dir(), 'cssbundling_root_${os.getpid()}_${time.now().unix_nano()}')
+	os.mkdir_all(dir)!
+	defer { os.rmdir_all(dir) or {} }
+	entry := os.join_path(dir, 'in.css')
+	os.write_file(entry, '.a {}\n')!
+	bundle(entry, root: os.join_path(dir, 'missing')) or {
+		assert err.msg().contains('import root is not a directory')
+		return
+	}
+	assert false, 'a missing import root must be rejected'
+}
+
 fn test_unescape_css() {
 	assert unescape_css('a.css') == 'a.css'
 	assert unescape_css(r'x\)y.css') == 'x)y.css'
